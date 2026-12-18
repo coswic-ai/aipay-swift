@@ -1,0 +1,677 @@
+import Foundation
+import XCTest
+
+@testable import AIPay
+
+final class ClientTests: XCTestCase {
+  // MARK: - Request shape
+
+  func testSendsBearerGeneratedIdempotencyKeyAndNoReplayKeyByDefault() async throws {
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    let completion = try await makeClient(transport).chat.completions.create(basicParams)
+    XCTAssertEqual(completion.id, "chatcmpl_1")
+    XCTAssertEqual(completion.choices.first?.message.content, "hi")
+    XCTAssertEqual(completion.aipay.costUUsd, "1234")
+    XCTAssertEqual(completion.aipay.breakdown?.platformFeeUUsd, "134")
+
+    let request = try XCTUnwrap(transport.requests.first)
+    XCTAssertEqual(request.method, "POST")
+    XCTAssertEqual(request.url.absoluteString, "https://api.aipay.test/v1/chat/completions")
+    XCTAssertEqual(request.header("Authorization"), "Bearer token-abc")
+    XCTAssertEqual(request.header("Content-Type"), "application/json")
+    let key = try XCTUnwrap(request.header("Idempotency-Key"))
+    XCTAssertNotNil(UUID(uuidString: key), key)
+    XCTAssertEqual(key, key.lowercased())
+    XCTAssertNil(request.header("Replay-Key"), "Replay-Key is opt-in")
+    XCTAssertEqual(
+      request.json,
+      ["model": "fake/fake-mini", "messages": [["role": "user", "content": "hello"]]])
+  }
+
+  func testBaseURLWithTrailingSlashOrPath() async throws {
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    let client = AIPayClient(
+      baseURL: URL(string: "https://api.aipay.test/")!, accessToken: "t", transport: transport)
+    _ = try await client.chat.completions.create(basicParams)
+    XCTAssertEqual(transport.requests.first?.url.absoluteString, "https://api.aipay.test/v1/chat/completions")
+  }
+
+  func testAutoReplayKeyGeneratesAStrongKey() async throws {
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    _ = try await makeClient(transport, options: .init(autoReplayKey: true)).chat.completions.create(basicParams)
+    let replayKey = try XCTUnwrap(transport.requests.first?.header("Replay-Key"))
+    XCTAssertTrue((24...200).contains(replayKey.count))
+    XCTAssertGreaterThanOrEqual(Set(replayKey).count, 12)
+  }
+
+  func testSuppliedKeysAreSentAsGiven() async throws {
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    var params = basicParams
+    params.idempotencyKey = "my-key-1"
+    params.replayKey = generateReplayKey()
+    _ = try await makeClient(transport).chat.completions.create(params)
+    XCTAssertEqual(transport.requests.first?.header("Idempotency-Key"), "my-key-1")
+    XCTAssertEqual(transport.requests.first?.header("Replay-Key"), params.replayKey)
+  }
+
+  func testSendsEveryGivenFieldAndNothingElse() async throws {
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    var params = ChatParams(
+      model: "fake/fake-mini",
+      messages: [
+        .user("Weather in Taipei?"),
+        ChatMessage(
+          role: .assistant, content: .null,
+          toolCalls: [.init(id: "call_1", function: .init(name: "get_weather", arguments: #"{"city":"Taipei"}"#))],
+          reasoning: "Need the tool.",
+          reasoningDetails: [ChatReasoningDetail(raw: ["type": "reasoning.text", "text": "Need the tool.", "index": 0])]),
+        .tool(callId: "call_1", content: #"{"temp_c":24}"#),
+      ],
+      maxTokens: 64)
+    params.logprobs = true
+    params.topLogprobs = 2
+    params.tools = [
+      .function(
+        name: "get_weather", description: "Current weather",
+        parameters: ["type": "object", "properties": ["city": ["type": "string"]], "required": ["city"]])
+    ]
+    params.toolChoice = .function(name: "get_weather")
+    params.parallelToolCalls = false
+    params.responseFormat = .jsonSchema(name: "w", schema: ["type": "object"], strict: true)
+    params.structuredOutputs = true
+    params.temperature = 0.2
+    params.seed = 7
+    params.stop = ["END"]
+    _ = try await makeClient(transport).chat.completions.create(params)
+
+    let body = try XCTUnwrap(transport.requests.first?.json?.objectValue)
+    XCTAssertEqual(
+      Set(body.keys),
+      [
+        "model", "messages", "max_tokens", "temperature", "seed", "stop", "response_format", "structured_outputs",
+        "tools", "tool_choice", "parallel_tool_calls", "logprobs", "top_logprobs",
+      ])
+    XCTAssertEqual(
+      body["messages"],
+      [
+        ["role": "user", "content": "Weather in Taipei?"],
+        [
+          "role": "assistant", "content": nil,
+          "tool_calls": [
+            ["id": "call_1", "type": "function", "function": ["name": "get_weather", "arguments": #"{"city":"Taipei"}"#]]
+          ],
+          "reasoning": "Need the tool.",
+          "reasoning_details": [["type": "reasoning.text", "text": "Need the tool.", "index": 0]],
+        ],
+        ["role": "tool", "content": #"{"temp_c":24}"#, "tool_call_id": "call_1"],
+      ])
+    XCTAssertEqual(
+      body["tools"],
+      [
+        [
+          "type": "function",
+          "function": [
+            "name": "get_weather", "description": "Current weather",
+            "parameters": ["type": "object", "properties": ["city": ["type": "string"]], "required": ["city"]],
+          ],
+        ]
+      ])
+    XCTAssertEqual(body["tool_choice"], ["type": "function", "function": ["name": "get_weather"]])
+    XCTAssertEqual(
+      body["response_format"],
+      ["type": "json_schema", "json_schema": ["name": "w", "schema": ["type": "object"], "strict": true]])
+    XCTAssertEqual(body["stop"], ["END"])
+    XCTAssertEqual(body["temperature"], 0.2)
+    XCTAssertEqual(body["seed"], 7)
+    XCTAssertEqual(body["max_tokens"], 64)
+    XCTAssertNil(body["stream"])
+  }
+
+  func testContentPartsAudioAndModalitiesWireShapes() async throws {
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    var params = ChatParams(
+      model: "fake/fake-mini",
+      messages: [
+        .user([
+          .text("What is in this picture?"),
+          .imageURL("data:image/png;base64,AAAA", detail: "low"),
+          .inputAudio(data: "UklGRg==", format: "wav"),
+          .file(fileData: "data:application/pdf;base64,JVBERi0=", filename: "a.pdf"),
+        ])
+      ])
+    params.modalities = ["text", "audio"]
+    params.audio = ChatAudioOutputParams(voice: "alloy", format: "mp3")
+    _ = try await makeClient(transport).chat.completions.create(params)
+    let body = try XCTUnwrap(transport.requests.first?.json)
+    XCTAssertEqual(
+      body["messages"]?.arrayValue?.first?["content"],
+      [
+        ["type": "text", "text": "What is in this picture?"],
+        ["type": "image_url", "image_url": ["url": "data:image/png;base64,AAAA", "detail": "low"]],
+        ["type": "input_audio", "input_audio": ["data": "UklGRg==", "format": "wav"]],
+        ["type": "file", "file": ["file_data": "data:application/pdf;base64,JVBERi0=", "filename": "a.pdf"]],
+      ])
+    XCTAssertEqual(body["modalities"], ["text", "audio"])
+    XCTAssertEqual(body["audio"], ["voice": "alloy", "format": "mp3"])
+  }
+
+  func testNonStreamingReplyPassesThroughToolCallsReasoningAndLogprobs() async throws {
+    let json = #"""
+      {"id":"c2","object":"chat.completion","model":"fake/fake-mini","choices":[{"index":0,
+       "message":{"role":"assistant","content":null,"reasoning":"think","reasoning_details":[{"type":"reasoning.summary","summary":"s"}],
+         "tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{}"}}]},
+       "logprobs":{"content":[{"token":"Hi","logprob":-0.1,"bytes":[72,105],"top_logprobs":[]}],"refusal":null},
+       "finish_reason":"tool_calls"}],
+       "usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3},"aipay":{"cost_uusd":"5"}}
+      """#
+    let transport = MockTransport([{ jsonResponse(200, json) }])
+    let completion = try await makeClient(transport).chat.completions.create(basicParams)
+    let choice = try XCTUnwrap(completion.choices.first)
+    XCTAssertNil(choice.message.content)
+    XCTAssertEqual(choice.message.reasoning, "think")
+    XCTAssertEqual(choice.message.reasoningDetails?.first?.summary, "s")
+    XCTAssertEqual(choice.message.toolCalls?.first?.function.name, "get_weather")
+    XCTAssertEqual(choice.logprobs?.content?.first?.bytes, [72, 105])
+    XCTAssertEqual(choice.finishReason, "tool_calls")
+    XCTAssertEqual(completion.usage.totalTokens, 3)
+
+    // The reply can be sent back as history.
+    let history = ChatMessage.assistant(replyingWith: choice.message)
+    XCTAssertEqual(history.toolCalls?.first?.id, "call_1")
+    XCTAssertEqual(history.reasoning, "think")
+  }
+
+  // MARK: - Automatic retries
+
+  func testRetryableProviderErrorIsRetriedWithTheSameKeys() async throws {
+    let sleeps = SleepRecorder()
+    let transport = MockTransport([
+      { errorResponse(502, "provider_unavailable", details: #"{"retryable":true}"#) },
+      { jsonResponse(200, completionJSON) },
+    ])
+    _ = try await makeClient(transport, options: .init(autoReplayKey: true), sleeps: sleeps)
+      .chat.completions.create(basicParams)
+    XCTAssertEqual(transport.requests.count, 2)
+    XCTAssertEqual(transport.requests[0].header("Idempotency-Key"), transport.requests[1].header("Idempotency-Key"))
+    XCTAssertEqual(transport.requests[0].header("Replay-Key"), transport.requests[1].header("Replay-Key"))
+    XCTAssertEqual(transport.requests[0].body, transport.requests[1].body)
+    XCTAssertEqual(sleeps.milliseconds, [250])
+  }
+
+  func testServiceOverloadedHonorsRetryAfter() async throws {
+    let sleeps = SleepRecorder()
+    let transport = MockTransport([
+      { errorResponse(503, "service_overloaded", details: #"{"retryable":true}"#, headers: ["Retry-After": "2"]) },
+      { jsonResponse(200, completionJSON) },
+    ])
+    _ = try await makeClient(transport, sleeps: sleeps).chat.completions.create(basicParams)
+    XCTAssertEqual(transport.requests.count, 2)
+    XCTAssertEqual(sleeps.milliseconds, [2000])
+  }
+
+  func testServiceUnavailableAndLedgerUnavailableAreRetried() async throws {
+    for code in ["service_unavailable", "ledger_unavailable", "provider_timeout", "catalog_unavailable"] {
+      let transport = MockTransport([
+        { errorResponse(503, code, details: #"{"retryable":true}"#) },
+        { jsonResponse(200, completionJSON) },
+      ])
+      _ = try await makeClient(transport).chat.completions.create(basicParams)
+      XCTAssertEqual(transport.requests.count, 2, code)
+    }
+  }
+
+  func testRateLimitedIsRetriedWithItsOwnBackoffAndBackoffDoubles() async throws {
+    let sleeps = SleepRecorder()
+    let transport = MockTransport([
+      { errorResponse(429, "rate_limit_exceeded") },
+      { errorResponse(429, "rate_limited") },
+      { jsonResponse(200, completionJSON) },
+    ])
+    _ = try await makeClient(transport, sleeps: sleeps).chat.completions.create(basicParams)
+    XCTAssertEqual(transport.requests.count, 3)
+    XCTAssertEqual(sleeps.milliseconds, [1000, 2000])
+  }
+
+  func testRetriesStopAtMaxRetriesAndTheLastErrorKeepsTheKeys() async throws {
+    let transport = MockTransport([{ errorResponse(502, "provider_unavailable", details: #"{"retryable":true}"#) }])
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+    let providerError = try XCTUnwrap(error as? ProviderError)
+    XCTAssertEqual(transport.requests.count, 3, "one request and two retries")
+    XCTAssertEqual(providerError.requestKeys?.idempotencyKey, transport.requests[0].header("Idempotency-Key"))
+    XCTAssertEqual(requestKeysOf(providerError), providerError.requestKeys)
+  }
+
+  func testMaxRetriesZeroSendsOnce() async throws {
+    let transport = MockTransport([{ errorResponse(429, "rate_limit_exceeded") }])
+    let error = await thrownError {
+      try await makeClient(transport, options: .init(maxRetries: 0)).chat.completions.create(basicParams)
+    }
+    XCTAssertTrue(error is RateLimitedError)
+    XCTAssertEqual(transport.requests.count, 1)
+  }
+
+  func testNotRetriedWhenNotRetryableOrOutcomeUnknown() async throws {
+    let cases: [(Int, String, String)] = [
+      (502, "provider_unavailable", #"{"retryable":false,"charged":false}"#),
+      (504, "provider_timeout", #"{"outcome":"unknown","retryable":false}"#),
+      (502, "usage_unknown", #"{"outcome":"unknown"}"#),
+      (503, "rate_limit_unavailable", "{}"),
+      (503, "pricing_stale", "{}"),
+      (503, "model_price_unavailable", #"{"retryable":true}"#),
+      (502, "provider_error", #"{"charged_uusd":"120"}"#),
+    ]
+    for (status, code, details) in cases {
+      let transport = MockTransport([{ errorResponse(status, code, details: details) }])
+      let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+      XCTAssertEqual(transport.requests.count, 1, code)
+      let apiError = try XCTUnwrap(error as? AIPayApiError, code)
+      XCTAssertEqual(apiError.code, code)
+      XCTAssertEqual(apiError.status, status)
+      XCTAssertNotNil(apiError.requestKeys, code)
+    }
+  }
+
+  func testUnknownOutcomeErrorReadsAsSuch() async throws {
+    let transport = MockTransport([{ errorResponse(502, "usage_unknown", details: #"{"outcome":"unknown"}"#) }])
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+    let providerError = try XCTUnwrap(error as? ProviderError)
+    XCTAssertTrue(providerError.outcomeUnknown)
+    XCTAssertFalse(providerError.retryable)
+    XCTAssertNil(providerError.charged)
+  }
+
+  func testConnectionFailureIsRetriedWithTheSameKeysThenSurfacesWithKeys() async throws {
+    let sleeps = SleepRecorder()
+    let transport = MockTransport { _, _ in throw URLError(.networkConnectionLost) }
+    let error = await thrownError {
+      try await makeClient(transport, sleeps: sleeps).chat.completions.create(basicParams)
+    }
+    let transportError = try XCTUnwrap(error as? AIPayTransportError)
+    XCTAssertEqual(transportError.phase, .connection)
+    XCTAssertFalse(transportError.isCancellation)
+    XCTAssertEqual(transport.requests.count, 3)
+    XCTAssertEqual(Set(transport.requests.compactMap { $0.header("Idempotency-Key") }).count, 1)
+    XCTAssertEqual(transportError.requestKeys?.idempotencyKey, transport.requests[0].header("Idempotency-Key"))
+    XCTAssertEqual(sleeps.milliseconds, [250, 500])
+  }
+
+  func testCancellationIsNeverRetried() async throws {
+    let transport = MockTransport { _, _ in throw URLError(.cancelled) }
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+    let transportError = try XCTUnwrap(error as? AIPayTransportError)
+    XCTAssertTrue(transportError.isCancellation)
+    XCTAssertEqual(transport.requests.count, 1)
+    XCTAssertNotNil(transportError.requestKeys)
+  }
+
+  func testCancelledDuringBackoffThrowsTheErrorThatWouldHaveBeenRetried() async throws {
+    let transport = MockTransport([{ errorResponse(429, "rate_limit_exceeded") }])
+    let client = AIPayClient(
+      baseURL: URL(string: "https://api.aipay.test")!, tokenProvider: FakeTokens(), options: .init(),
+      transport: transport,
+      environment: AIPayEnvironment(sleep: { _ in throw CancellationError() }, jitterMilliseconds: { 0 }))
+    let error = await thrownError { try await client.chat.completions.create(basicParams) }
+    let rateLimited = try XCTUnwrap(error as? RateLimitedError)
+    XCTAssertNotNil(rateLimited.requestKeys)
+    XCTAssertEqual(transport.requests.count, 1)
+  }
+
+  func testBodyFailureAfterSuccessIsNotRetried() async throws {
+    let transport = MockTransport([
+      {
+        AIPayHTTPResponse(
+          status: 200, headers: ["Content-Type": "application/json"],
+          body: bodyStream([Data(#"{"id":"#.utf8)], failure: URLError(.networkConnectionLost)))
+      }
+    ])
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+    let transportError = try XCTUnwrap(error as? AIPayTransportError)
+    XCTAssertEqual(transportError.phase, .response)
+    XCTAssertEqual(transportError.status, 200)
+    XCTAssertNotNil(transportError.requestKeys)
+    XCTAssertEqual(transport.requests.count, 1)
+  }
+
+  func testUndecodableSuccessIsAResponseError() async throws {
+    for body in ["not json", #"{"id":"x","choices":[]}"#] {
+      let transport = MockTransport([{ jsonResponse(200, body) }])
+      let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+      let transportError = try XCTUnwrap(error as? AIPayTransportError, body)
+      XCTAssertEqual(transportError.phase, .response, body)
+      XCTAssertEqual(transport.requests.count, 1)
+    }
+  }
+
+  // MARK: - 401
+
+  func testUnauthorizedRenewsOnceAndResendsTheSameKeys() async throws {
+    let tokens = FakeTokens()
+    let transport = MockTransport([
+      { errorResponse(401, "unauthorized") },
+      { jsonResponse(200, completionJSON) },
+    ])
+    _ = try await makeClient(transport, tokens: tokens).chat.completions.create(basicParams)
+    XCTAssertEqual(tokens.refreshCount, 1)
+    XCTAssertEqual(transport.requests.count, 2)
+    XCTAssertEqual(transport.requests[0].header("Authorization"), "Bearer token-abc")
+    XCTAssertEqual(transport.requests[1].header("Authorization"), "Bearer token-renewed-1")
+    XCTAssertEqual(transport.requests[0].header("Idempotency-Key"), transport.requests[1].header("Idempotency-Key"))
+  }
+
+  func testSecondUnauthorizedIsThrown() async throws {
+    let tokens = FakeTokens()
+    let transport = MockTransport([{ errorResponse(401, "unauthorized") }])
+    let error = await thrownError { try await makeClient(transport, tokens: tokens).chat.completions.create(basicParams) }
+    XCTAssertEqual((error as? AIPayApiError)?.status, 401)
+    XCTAssertEqual(tokens.refreshCount, 1)
+    XCTAssertEqual(transport.requests.count, 2)
+  }
+
+  func testUnauthorizedWithAFixedTokenIsThrownAtOnce() async throws {
+    let transport = MockTransport([{ errorResponse(401, "unauthorized") }])
+    let client = AIPayClient(baseURL: URL(string: "https://api.aipay.test")!, accessToken: "t", transport: transport)
+    let error = await thrownError { try await client.chat.completions.create(basicParams) }
+    XCTAssertEqual((error as? AIPayApiError)?.status, 401)
+    XCTAssertEqual(transport.requests.count, 1)
+  }
+
+  func testRenewalFailureAfterUnauthorizedKeepsTheKeys() async throws {
+    // The first attempt lost its connection (it may have run); the same-key resend got a 401 because the
+    // token expired meanwhile, and renewing failed: the error must still carry the keys.
+    let failures: [any Error] = [
+      AIPayTransportError(phase: .connection, underlying: URLError(.notConnectedToInternet), requestKeys: nil),
+      ConnectError(.signInRequired, "the session ended (the refresh token was rejected); sign in again"),
+      CancellationError(),
+    ]
+    for failure in failures {
+      let transport = MockTransport { _, index in
+        if index == 0 { throw URLError(.networkConnectionLost) }
+        return errorResponse(401, "unauthorized")
+      }
+      let error = await thrownError {
+        try await makeClient(transport, tokens: FailingRenewal(failure)).chat.completions.create(basicParams)
+      }
+      let thrown = try XCTUnwrap(error)
+      let keys = try XCTUnwrap(requestKeysOf(thrown), "\(failure)")
+      XCTAssertEqual(keys.idempotencyKey, transport.requests[0].header("Idempotency-Key"))
+      XCTAssertEqual(transport.requests.count, 2)
+      switch failure {
+      case is ConnectError: XCTAssertEqual((thrown as? ConnectError)?.kind, .signInRequired)
+      case is AIPayTransportError: XCTAssertEqual((thrown as? AIPayTransportError)?.phase, .connection)
+      default: XCTAssertTrue((thrown as? AIPayTransportError)?.isCancellation ?? false)
+      }
+    }
+  }
+
+  func testNoResendAfterCancellationDuringRenewal() async throws {
+    let transport = MockTransport([{ errorResponse(401, "unauthorized") }])
+    let client = makeClient(transport, tokens: CancellingRenewal())
+    let result = await Task { try await client.chat.completions.create(basicParams) }.result
+    XCTAssertThrowsError(try result.get()) { error in
+      XCTAssertTrue((error as? AIPayTransportError)?.isCancellation ?? false)
+      XCTAssertNotNil(requestKeysOf(error))
+    }
+    XCTAssertEqual(transport.requests.count, 1)
+  }
+
+  func testInsecureBaseURLIsRefused() async throws {
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    for base in ["http://api.aipay.test", "ftp://api.aipay.test"] {
+      let client = AIPayClient(
+        baseURL: URL(string: base)!, tokenProvider: FakeTokens(), options: .init(), transport: transport,
+        environment: AIPayEnvironment())
+      let chat = await thrownError { try await client.chat.completions.create(basicParams) }
+      XCTAssertEqual((chat as? ConnectError)?.kind, .configuration, base)
+      let models = await thrownError { try await client.models.list() }
+      XCTAssertEqual((models as? ConnectError)?.kind, .configuration, base)
+    }
+    XCTAssertEqual(transport.requests.count, 0)
+    let local = AIPayClient(
+      baseURL: URL(string: "http://127.0.0.1:8787")!, tokenProvider: FakeTokens(), options: .init(),
+      transport: transport, environment: AIPayEnvironment())
+    _ = try await local.chat.completions.create(basicParams)
+    XCTAssertEqual(transport.requests.count, 1)
+  }
+
+  func testSecretsNeverAppearInDescriptions() throws {
+    let replayKey = generateReplayKey()
+    var params = basicParams
+    params.idempotencyKey = "idem-1"
+    params.replayKey = replayKey
+    let request = AIPayHTTPRequest(
+      method: "POST", url: URL(string: "https://api.aipay.test/v1/chat/completions")!,
+      headers: ["Authorization": "Bearer secret-access-token", "Replay-Key": replayKey], body: Data("{}".utf8))
+    let connect = try AIPayConnect.createConnectURL(testConfig)
+    let client = AIPayClient(baseURL: URL(string: "https://api.aipay.test")!, accessToken: "secret-access-token")
+    for value in [params as Any, request as Any, connect as Any, client as Any] {
+      var dumped = ""
+      dump(value, to: &dumped)
+      for text in [String(describing: value), String(reflecting: value), dumped] {
+        XCTAssertFalse(text.contains(replayKey), text)
+        XCTAssertFalse(text.contains("secret-access-token"), text)
+        XCTAssertFalse(text.contains(connect.state), text)
+        XCTAssertFalse(text.contains(connect.codeVerifier), text)
+      }
+    }
+    XCTAssertTrue(String(describing: params).contains("idem-1"))
+    // The transport shows nothing of the requests in flight (on Linux URLSession's own mirror would).
+    XCTAssertTrue(Mirror(reflecting: URLSessionTransport()).children.isEmpty)
+  }
+
+  // MARK: - Typed errors
+
+  func testErrorEnvelopeMapsToTypedErrors() async throws {
+    let cases: [(Int, String, AIPayApiError.Type)] = [
+      (402, "insufficient_balance", InsufficientBalanceError.self),
+      (422, "budget_exceeded", BudgetExceededError.self),
+      (403, "authorization_revoked", AuthorizationError.self),
+      (403, "authorization_paused", AuthorizationError.self),
+      (403, "authorization_circuit_broken", AuthorizationError.self),
+      (403, "app_pricing_changed", AuthorizationError.self),
+      (403, "consent_terms_changed", AuthorizationError.self),
+      (403, "platform_pricing_changed", AuthorizationError.self),
+      (409, "idempotency_conflict", IdempotencyConflictError.self),
+      (429, "rate_limit_exceeded", RateLimitedError.self),
+      (429, "rate_limited", RateLimitedError.self),
+      (502, "provider_unavailable", ProviderError.self),
+      (504, "provider_timeout", ProviderError.self),
+      (503, "catalog_unavailable", ProviderError.self),
+      (503, "service_overloaded", ProviderError.self),
+      (503, "service_unavailable", ProviderError.self),
+      (503, "ledger_unavailable", ProviderError.self),
+      (500, "usage_unknown", ProviderError.self),
+      (502, "provider_error", ProviderError.self),
+      (503, "pricing_stale", AIPayApiError.self),
+      (400, "invalid_request", AIPayApiError.self),
+    ]
+    for (status, code, type) in cases {
+      let transport = MockTransport([{ errorResponse(status, code) }])
+      let error = await thrownError {
+        try await makeClient(transport, options: .init(maxRetries: 0, shrinkOnBudgetExceeded: false))
+          .chat.completions.create(basicParams)
+      }
+      let apiError = try XCTUnwrap(error as? AIPayApiError, code)
+      XCTAssertTrue(Swift.type(of: apiError) == type, "\(code) → \(Swift.type(of: apiError))")
+      XCTAssertEqual(apiError.code, code)
+      XCTAssertEqual(apiError.message, "\(code) message")
+      XCTAssertEqual(apiError.requestId, "req-e")
+    }
+  }
+
+  func testNonEnvelopeErrorBody() async throws {
+    let transport = MockTransport([
+      { AIPayHTTPResponse(status: 500, headers: [:], body: bodyStream([Data("<html>oops</html>".utf8)])) }
+    ])
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+    let apiError = try XCTUnwrap(error as? AIPayApiError)
+    XCTAssertTrue(Swift.type(of: apiError) == AIPayApiError.self)
+    XCTAssertEqual(apiError.code, "unknown")
+    XCTAssertEqual(apiError.message, "HTTP 500")
+    XCTAssertEqual(apiError.status, 500)
+  }
+
+  func testTypedErrorFields() async throws {
+    let balance = MockTransport([{ errorResponse(402, "insufficient_balance", details: #"{"shortfall_uusd":"120000"}"#) }])
+    let balanceError = await thrownError { try await makeClient(balance).chat.completions.create(basicParams) }
+    XCTAssertEqual((balanceError as? InsufficientBalanceError)?.shortfallUUsd, 120_000)
+
+    let conflict = MockTransport([{ errorResponse(409, "idempotency_conflict", details: #"{"reason":"in_flight"}"#) }])
+    let conflictError = await thrownError { try await makeClient(conflict).chat.completions.create(basicParams) }
+    XCTAssertEqual((conflictError as? IdempotencyConflictError)?.reason, "in_flight")
+
+    let bare = MockTransport([{ errorResponse(409, "idempotency_conflict") }])
+    let bareError = await thrownError { try await makeClient(bare).chat.completions.create(basicParams) }
+    XCTAssertEqual((bareError as? IdempotencyConflictError)?.reason, "unknown")
+
+    let provider = MockTransport([{ errorResponse(502, "provider_error", details: #"{"charged_uusd":"0"}"#) }])
+    let providerError = await thrownError { try await makeClient(provider).chat.completions.create(basicParams) }
+    XCTAssertEqual((providerError as? ProviderError)?.charged, false)
+
+    let charged = MockTransport([{ errorResponse(502, "provider_error", details: #"{"charged_uusd":"120"}"#) }])
+    let chargedError = await thrownError { try await makeClient(charged).chat.completions.create(basicParams) }
+    XCTAssertEqual((chargedError as? ProviderError)?.charged, true)
+
+    let snapshot = MockTransport([
+      { errorResponse(409, "v5_snapshot_rejected", details: #"{"reason":"v5_snapshot_rejected","retryable":false}"#) }
+    ])
+    let snapshotError = await thrownError { try await makeClient(snapshot).chat.completions.create(basicParams) }
+    XCTAssertEqual((snapshotError as? AIPayApiError)?.reason, "v5_snapshot_rejected")
+    XCTAssertEqual((snapshotError as? AIPayApiError)?.retryable, false)
+  }
+
+  // MARK: - 422 shrink
+
+  /// The catalog, and a chat endpoint that answers 422 with `details` until max_tokens is 7125.
+  private func budgetTransport(details: String) -> MockTransport {
+    MockTransport { request, _ in
+      if request.url.path == "/v1/models" { return jsonResponse(200, modelsJSON) }
+      if request.json?["max_tokens"]?.intValue == 7125 { return jsonResponse(200, completionJSON) }
+      return errorResponse(422, "budget_exceeded", details: details)
+    }
+  }
+
+  func testBudgetExceededShrinksMaxTokensAndRetriesOnceWithNewKeys() async throws {
+    let transport = budgetTransport(
+      details: #"{"which":"per_request","limit_uusd":"5000","max_affordable_uusd":"4500"}"#)
+    var params = basicParams
+    params.maxTokens = 8000
+    params.temperature = 0.3
+    let completion = try await makeClient(transport, options: .init(autoReplayKey: true))
+      .chat.completions.create(params)
+    XCTAssertEqual(completion.id, "chatcmpl_1")
+    let chats = transport.requests(path: "/v1/chat/completions")
+    XCTAssertEqual(chats.count, 2)
+    // 4500 µUSD × 0.95 ÷ 0.6 µUSD per output token = 7125 (the listed price is already retail).
+    XCTAssertEqual(chats[1].json?["max_tokens"], 7125)
+    XCTAssertEqual(chats[1].json?["temperature"], 0.3)
+    XCTAssertNotEqual(chats[0].header("Idempotency-Key"), chats[1].header("Idempotency-Key"))
+    XCTAssertNotNil(chats[1].header("Replay-Key"))
+    XCTAssertNotEqual(chats[0].header("Replay-Key"), chats[1].header("Replay-Key"))
+    XCTAssertNil(transport.requests(path: "/v1/models").first?.header("Authorization"))
+  }
+
+  func testBudgetExceededWithoutMaxTokensUsesTheModelDefault() async throws {
+    // Default 1024 output tokens; 4500 µUSD affords 7125, which is not smaller: no shrink.
+    let transport = budgetTransport(details: #"{"which":"daily","max_affordable_uusd":"4500"}"#)
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+    XCTAssertTrue(error is BudgetExceededError)
+    XCTAssertEqual(transport.requests(path: "/v1/chat/completions").count, 1)
+
+    // 300 µUSD affords 475 < 1024: shrinks to 475.
+    let shrinking = MockTransport { request, _ in
+      if request.url.path == "/v1/models" { return jsonResponse(200, modelsJSON) }
+      if request.json?["max_tokens"]?.intValue == 475 { return jsonResponse(200, completionJSON) }
+      return errorResponse(422, "budget_exceeded", details: #"{"which":"daily","max_affordable_uusd":"300"}"#)
+    }
+    _ = try await makeClient(shrinking).chat.completions.create(basicParams)
+    let chats = shrinking.requests(path: "/v1/chat/completions")
+    XCTAssertEqual(chats.count, 2)
+    XCTAssertNil(chats[0].json?["max_tokens"])
+    XCTAssertEqual(chats[1].json?["max_tokens"], 475)
+  }
+
+  func testBudgetExceededIsThrownWhenShrinkingIsOffOrImpossible() async throws {
+    let off = budgetTransport(details: #"{"which":"daily","limit_uusd":"2000000","max_affordable_uusd":"0"}"#)
+    let error = await thrownError {
+      try await makeClient(off, options: .init(shrinkOnBudgetExceeded: false)).chat.completions.create(basicParams)
+    }
+    let budget = try XCTUnwrap(error as? BudgetExceededError)
+    XCTAssertEqual(budget.which, "daily")
+    XCTAssertEqual(budget.limitUUsd, 2_000_000)
+    XCTAssertEqual(budget.maxAffordableUUsd, 0)
+    XCTAssertNotNil(budget.requestKeys)
+
+    // Nothing affordable: thrown, no second chat request.
+    let nothing = budgetTransport(details: #"{"which":"monthly","max_affordable_uusd":"0"}"#)
+    let nothingError = await thrownError { try await makeClient(nothing).chat.completions.create(basicParams) }
+    XCTAssertTrue(nothingError is BudgetExceededError)
+    XCTAssertEqual(nothing.requests(path: "/v1/chat/completions").count, 1)
+
+    // A second 422 after the shrink is thrown (one shrink only).
+    let twice = MockTransport { request, _ in
+      if request.url.path == "/v1/models" { return jsonResponse(200, modelsJSON) }
+      return errorResponse(422, "budget_exceeded", details: #"{"which":"daily","max_affordable_uusd":"300"}"#)
+    }
+    var params = basicParams
+    params.maxTokens = 2000
+    let twiceError = await thrownError { try await makeClient(twice).chat.completions.create(params) }
+    XCTAssertTrue(twiceError is BudgetExceededError)
+    XCTAssertEqual(twice.requests(path: "/v1/chat/completions").count, 2)
+  }
+
+  func testBudgetShrinkNeedsAKnownPricingPolicy() async throws {
+    let unknownPolicy = modelsJSON.replacingOccurrences(of: "reference_markup_v1", with: "future_policy_v9")
+    let transport = MockTransport { request, _ in
+      if request.url.path == "/v1/models" { return jsonResponse(200, unknownPolicy) }
+      return errorResponse(422, "budget_exceeded", details: #"{"which":"daily","max_affordable_uusd":"300"}"#)
+    }
+    var params = basicParams
+    params.maxTokens = 2000
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(params) }
+    XCTAssertTrue(error is BudgetExceededError)
+    XCTAssertEqual(transport.requests(path: "/v1/chat/completions").count, 1)
+  }
+
+  func testNoBudgetShrinkAfterCancellation() async throws {
+    // The caller is cancelled after the 422 was read, while the SDK prices the smaller request: nothing more is
+    // sent. (The models list is cached first, so pricing sends nothing; the clock read cancels the caller.)
+    let answered = Flag()
+    let clock = TestClock()
+    let transport = MockTransport { request, _ in
+      if request.url.path == "/v1/models" { return jsonResponse(200, modelsJSON) }
+      answered.set()
+      return errorResponse(422, "budget_exceeded", details: #"{"which":"daily","max_affordable_uusd":"300"}"#)
+    }
+    let client = AIPayClient(
+      baseURL: URL(string: "https://api.aipay.test")!, tokenProvider: FakeTokens(), options: .init(), transport: transport,
+      environment: AIPayEnvironment(
+        now: {
+          if answered.isSet { withUnsafeCurrentTask { $0?.cancel() } }
+          return clock.now
+        }, sleep: { _ in }, jitterMilliseconds: { 0 }))
+    _ = try await client.models.list()
+    var params = basicParams
+    params.maxTokens = 2000
+    let result = await Task { try await client.chat.completions.create(params) }.result
+    XCTAssertThrowsError(try result.get()) { error in
+      XCTAssertTrue(error is BudgetExceededError, "\(error)")
+      XCTAssertNotNil(requestKeysOf(error))
+    }
+    XCTAssertEqual(transport.requests(path: "/v1/chat/completions").count, 1)
+  }
+
+  func testMulDiv() {
+    XCTAssertEqual(mulDiv(4500, 95 * 1_000_000, 600_000, times: 100), 7125)
+    XCTAssertEqual(mulDiv(Int64.max, 95_000_000, 1, times: 100), nil)
+    XCTAssertEqual(mulDiv(Int64.max / 2, 2, 1), Int64.max - 1)
+    XCTAssertEqual(mulDiv(1, 1, 0), nil)
+  }
+
+  func testRetryAfterParsing() {
+    XCTAssertEqual(parseRetryAfterMilliseconds("3"), 3000)
+    XCTAssertEqual(parseRetryAfterMilliseconds(" 0.5 "), 500)
+    XCTAssertNil(parseRetryAfterMilliseconds("Wed, 21 Oct 2026 07:28:00 GMT"))
+    XCTAssertNil(parseRetryAfterMilliseconds("-1"))
+    XCTAssertNil(parseRetryAfterMilliseconds(nil))
+  }
+}

@@ -1,0 +1,144 @@
+import Foundation
+
+/// The `aipay` receipt of a chat response: the same object in non-streaming responses, in the stream's
+/// receipt frame and in same-key replays.
+///
+/// Amounts are integer µUSD strings ($1 = 1,000,000 µUSD), kept as strings so nothing is rounded.
+/// Names are the API's field names in lowerCamelCase, with `_uusd` written `UUsd` as in the TypeScript
+/// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
+public struct AIPayReceipt: Sendable, Equatable {
+  /// Three compatibility fields: equal to `referenceBaseUUsd`, `aipayMarkupUUsd` and
+  /// `appServiceFeeUUsd`. `providerCostUUsd` is the pricing reference base, not the upstream's cost.
+  public struct Breakdown: Sendable, Equatable {
+    public let providerCostUUsd: String?
+    public let platformFeeUUsd: String?
+    public let appMarginUUsd: String?
+  }
+
+  /// What was contractually due when the charge was capped at `amountMaxUUsd`.
+  public struct Computed: Sendable, Equatable {
+    public let referenceBaseUUsd: String?
+    public let aipayMarkupUUsd: String?
+    public let modelChargeUUsd: String?
+    public let appServiceFeeUUsd: String?
+    public let usageTaxUUsd: String?
+    public let totalUUsd: String?
+  }
+
+  /// The uncollected difference per component when the charge was capped (never charged afterwards).
+  public struct ComponentShortfall: Sendable, Equatable {
+    public let referenceBaseUUsd: String?
+    public let aipayMarkupUUsd: String?
+    public let appServiceFeeUUsd: String?
+    public let usageTaxUUsd: String?
+    public let totalUUsd: String?
+  }
+
+  /// Stays the same on a replay; matches the suffix after `chatcmpl_` in the response `id`.
+  public let usageEventId: String?
+  /// The credit reservation of this request.
+  public let holdId: String?
+  /// The hold ceiling frozen at request time; the actual charge is never above it.
+  public let amountMaxUUsd: String?
+  /// The total actual charge (compatibility alias of `totalChargedUUsd`).
+  public let costUUsd: String?
+  public let breakdown: Breakdown?
+  public let currency: String?
+  /// True when the computed amount exceeded the ceiling and only the ceiling was charged.
+  public let clamped: Bool?
+  /// True when this is the original result returned again for a same-key resend, not a new execution.
+  public let replayed: Bool?
+  /// The id of this HTTP attempt (can differ from the original shown in the Console).
+  public let requestId: String?
+  public let pricingSemanticsVersion: Int?
+  public let pricingPolicy: String?
+  public let markupBps: Int?
+  public let catalogPricingVersion: Int?
+  public let priceSnapshotHash: String?
+  public let referenceFetchedAt: String?
+  public let referenceValidUntil: String?
+  public let referencePricesPerMillionUUsd: [String: String]?
+  public let retailPricesPerMillionUUsd: [String: String]?
+  public let referenceBaseUUsd: String?
+  public let aipayMarkupUUsd: String?
+  public let modelChargeUUsd: String?
+  public let appServiceFeeUUsd: String?
+  public let usageTaxUUsd: String?
+  /// The total actual charge.
+  public let totalChargedUUsd: String?
+  /// The priced usage, keyed by tariff unit (for example `in_tok`, `out_tok`, `audio_out`).
+  public let usage: [String: Double]?
+  /// A fixed explanation when the server kept something out of the reply or its replay copy.
+  public let note: String?
+  /// `settled`, or `settled_capped_loss` when the charge was capped (then `computed` and
+  /// `componentShortfall` are present).
+  public let settlementState: String?
+  public let computed: Computed?
+  public let componentShortfall: ComponentShortfall?
+  public let raw: JSONValue
+
+  init(json: JSONValue) {
+    usageEventId = json["usage_event_id"]?.stringValue
+    holdId = json["hold_id"]?.stringValue
+    amountMaxUUsd = json["amount_max_uusd"]?.stringValue
+    costUUsd = json["cost_uusd"]?.stringValue
+    if let b = json["breakdown"], b.objectValue != nil {
+      breakdown = Breakdown(
+        providerCostUUsd: b["provider_cost_uusd"]?.stringValue,
+        platformFeeUUsd: b["platform_fee_uusd"]?.stringValue,
+        appMarginUUsd: b["app_margin_uusd"]?.stringValue)
+    } else {
+      breakdown = nil
+    }
+    currency = json["currency"]?.stringValue
+    clamped = json["clamped"]?.boolValue
+    replayed = json["replayed"]?.boolValue
+    requestId = json["request_id"]?.stringValue
+    pricingSemanticsVersion = json["pricing_semantics_version"]?.intValue
+    pricingPolicy = json["pricing_policy"]?.stringValue
+    markupBps = json["markup_bps"]?.intValue
+    catalogPricingVersion = json["catalog_pricing_version"]?.intValue
+    priceSnapshotHash = json["price_snapshot_hash"]?.stringValue
+    referenceFetchedAt = json["reference_fetched_at"]?.stringValue
+    referenceValidUntil = json["reference_valid_until"]?.stringValue
+    referencePricesPerMillionUUsd = json["reference_prices_per_million_uusd"]?.stringMap
+    retailPricesPerMillionUUsd = json["retail_prices_per_million_uusd"]?.stringMap
+    referenceBaseUUsd = json["reference_base_uusd"]?.stringValue
+    aipayMarkupUUsd = json["aipay_markup_uusd"]?.stringValue
+    modelChargeUUsd = json["model_charge_uusd"]?.stringValue
+    appServiceFeeUUsd = json["app_service_fee_uusd"]?.stringValue
+    usageTaxUUsd = json["usage_tax_uusd"]?.stringValue
+    totalChargedUUsd = json["total_charged_uusd"]?.stringValue
+    if let members = json["usage"]?.objectValue {
+      var usage: [String: Double] = [:]
+      for (unit, value) in members { if let number = value.doubleValue { usage[unit] = number } }
+      self.usage = usage
+    } else {
+      usage = nil
+    }
+    note = json["note"]?.stringValue
+    settlementState = json["settlement_state"]?.stringValue
+    if let c = json["computed"], c.objectValue != nil {
+      computed = Computed(
+        referenceBaseUUsd: c["reference_base_uusd"]?.stringValue,
+        aipayMarkupUUsd: c["aipay_markup_uusd"]?.stringValue,
+        modelChargeUUsd: c["model_charge_uusd"]?.stringValue,
+        appServiceFeeUUsd: c["app_service_fee_uusd"]?.stringValue,
+        usageTaxUUsd: c["usage_tax_uusd"]?.stringValue,
+        totalUUsd: c["total_uusd"]?.stringValue)
+    } else {
+      computed = nil
+    }
+    if let s = json["component_shortfall"], s.objectValue != nil {
+      componentShortfall = ComponentShortfall(
+        referenceBaseUUsd: s["reference_base_uusd"]?.stringValue,
+        aipayMarkupUUsd: s["aipay_markup_uusd"]?.stringValue,
+        appServiceFeeUUsd: s["app_service_fee_uusd"]?.stringValue,
+        usageTaxUUsd: s["usage_tax_uusd"]?.stringValue,
+        totalUUsd: s["total_uusd"]?.stringValue)
+    } else {
+      componentShortfall = nil
+    }
+    raw = json
+  }
+}

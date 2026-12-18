@@ -1,0 +1,436 @@
+import Foundation
+
+/// Who wrote a message.
+public enum ChatRole: String, Sendable, Codable, Equatable {
+  case system
+  case user
+  case assistant
+  case tool
+}
+
+/// A value from an open set (formats, details): the known ones are static members, and any other
+/// string the server starts accepting can still be sent.
+public struct ChatOpenValue: RawRepresentable, Sendable, Hashable, Codable, ExpressibleByStringLiteral {
+  public let rawValue: String
+  public init(rawValue: String) { self.rawValue = rawValue }
+  public init(stringLiteral value: String) { self.rawValue = value }
+  public init(from decoder: any Decoder) throws {
+    rawValue = try decoder.singleValueContainer().decode(String.self)
+  }
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+}
+
+/// One part of a multi-part user message.
+///
+/// Which models accept images, audio and PDF comes from `models.list()` (`aipay.capabilities`,
+/// `audio_input`, `native_pdf_input`); a model that cannot take a part refuses it with 400 before
+/// anything is charged.
+public enum ChatContentPart: Sendable, Equatable {
+  case text(String)
+  /// An inline image. `url` must be a `data:image/...;base64,...` URL: https image URLs are refused
+  /// before any hold (the gateway never fetches user-supplied URLs). `detail`: `low`, `high` or `auto`.
+  case imageURL(String, detail: ChatOpenValue? = nil)
+  /// One inline audio clip: base64 without a `data:` prefix. Formats per the model's
+  /// `aipay.audio_input.formats` (currently wav and mp3).
+  case inputAudio(data: String, format: ChatOpenValue)
+  /// One inline PDF (`data:application/pdf;base64,...`), only on models that publish
+  /// `native_pdf_input`. One user file per request, no mixed media.
+  case file(fileData: String, filename: String? = nil)
+}
+
+extension ChatContentPart: Encodable {
+  private enum Keys: String, CodingKey {
+    case type, text, url, detail, data, format, filename
+    case imageURL = "image_url"
+    case inputAudio = "input_audio"
+    case file
+    case fileData = "file_data"
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: Keys.self)
+    switch self {
+    case .text(let text):
+      try container.encode("text", forKey: .type)
+      try container.encode(text, forKey: .text)
+    case .imageURL(let url, let detail):
+      try container.encode("image_url", forKey: .type)
+      var image = container.nestedContainer(keyedBy: Keys.self, forKey: .imageURL)
+      try image.encode(url, forKey: .url)
+      try image.encodeIfPresent(detail, forKey: .detail)
+    case .inputAudio(let data, let format):
+      try container.encode("input_audio", forKey: .type)
+      var audio = container.nestedContainer(keyedBy: Keys.self, forKey: .inputAudio)
+      try audio.encode(data, forKey: .data)
+      try audio.encode(format, forKey: .format)
+    case .file(let fileData, let filename):
+      try container.encode("file", forKey: .type)
+      var file = container.nestedContainer(keyedBy: Keys.self, forKey: .file)
+      try file.encodeIfPresent(filename, forKey: .filename)
+      try file.encode(fileData, forKey: .fileData)
+    }
+  }
+}
+
+/// A function the model may call (only `type: "function"`; 1–128 per request, unique names).
+public struct ChatTool: Sendable, Equatable, Encodable {
+  public struct Function: Sendable, Equatable, Encodable {
+    /// 1–64 letters, digits, `_` or `-`.
+    public var name: String
+    public var description: String?
+    /// JSON Schema of the arguments.
+    public var parameters: JSONValue?
+    public var strict: Bool?
+
+    public init(name: String, description: String? = nil, parameters: JSONValue? = nil, strict: Bool? = nil) {
+      self.name = name
+      self.description = description
+      self.parameters = parameters
+      self.strict = strict
+    }
+  }
+
+  public var type: String
+  public var function: Function
+
+  public init(function: Function) {
+    self.type = "function"
+    self.function = function
+  }
+
+  public static func function(
+    name: String, description: String? = nil, parameters: JSONValue? = nil, strict: Bool? = nil
+  ) -> ChatTool {
+    ChatTool(function: Function(name: name, description: description, parameters: parameters, strict: strict))
+  }
+}
+
+/// A complete tool call (non-streaming reply, or the call you send back in the assistant history).
+public struct ChatToolCall: Sendable, Equatable, Codable {
+  public struct Function: Sendable, Equatable, Codable {
+    public var name: String
+    /// The arguments as the model wrote them: a JSON text your app parses and validates.
+    public var arguments: String
+    public init(name: String, arguments: String) {
+      self.name = name
+      self.arguments = arguments
+    }
+  }
+
+  public var id: String
+  public var type: String
+  public var function: Function
+
+  public init(id: String, type: String = "function", function: Function) {
+    self.id = id
+    self.type = type
+    self.function = function
+  }
+
+  init?(json: JSONValue) {
+    guard let id = json["id"]?.stringValue, let name = json["function"]?["name"]?.stringValue else {
+      return nil
+    }
+    self.id = id
+    self.type = json["type"]?.stringValue ?? "function"
+    self.function = Function(name: name, arguments: json["function"]?["arguments"]?.stringValue ?? "")
+  }
+}
+
+/// Which tools the model may use.
+public enum ChatToolChoice: Sendable, Equatable, Encodable {
+  case none
+  case auto
+  case required
+  case function(name: String)
+
+  public func encode(to encoder: any Encoder) throws {
+    switch self {
+    case .none: var c = encoder.singleValueContainer(); try c.encode("none")
+    case .auto: var c = encoder.singleValueContainer(); try c.encode("auto")
+    case .required: var c = encoder.singleValueContainer(); try c.encode("required")
+    case .function(let name):
+      let value: JSONValue = ["type": "function", "function": ["name": .string(name)]]
+      try value.encode(to: encoder)
+    }
+  }
+}
+
+/// Structured output. `jsonObject` needs a model that declares `response_format`, `jsonSchema` one
+/// that declares `structured_outputs`; the reply is still text in `message.content`.
+public enum ChatResponseFormat: Sendable, Equatable, Encodable {
+  case text
+  case jsonObject
+  case jsonSchema(name: String, description: String? = nil, schema: JSONValue? = nil, strict: Bool? = nil)
+
+  public func encode(to encoder: any Encoder) throws {
+    let value: JSONValue
+    switch self {
+    case .text: value = ["type": "text"]
+    case .jsonObject: value = ["type": "json_object"]
+    case .jsonSchema(let name, let description, let schema, let strict):
+      var definition: [String: JSONValue] = ["name": .string(name)]
+      if let description { definition["description"] = .string(description) }
+      if let schema { definition["schema"] = schema }
+      if let strict { definition["strict"] = .bool(strict) }
+      value = ["type": "json_schema", "json_schema": .object(definition)]
+    }
+    try value.encode(to: encoder)
+  }
+}
+
+/// `stop`: one string or several.
+public enum ChatStop: Sendable, Equatable, Encodable, ExpressibleByStringLiteral, ExpressibleByArrayLiteral {
+  case single(String)
+  case multiple([String])
+
+  public init(stringLiteral value: String) { self = .single(value) }
+  public init(arrayLiteral elements: String...) { self = .multiple(elements) }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.singleValueContainer()
+    switch self {
+    case .single(let value): try container.encode(value)
+    case .multiple(let values): try container.encode(values)
+    }
+  }
+}
+
+/// Requested audio output (`modalities: ["text", "audio"]`); audio output needs `stream`.
+public struct ChatAudioOutputParams: Sendable, Equatable, Encodable {
+  /// A voice name of 1–64 letters, digits, `_` or `-` (for example `alloy`).
+  public var voice: String
+  /// `wav`, `aac`, `mp3`, `flac`, `opus` or `pcm16`, per the model's published capabilities.
+  public var format: ChatOpenValue
+
+  public init(voice: String, format: ChatOpenValue) {
+    self.voice = voice
+    self.format = format
+  }
+}
+
+/// Reasoning items the model returned (`message.reasoning_details`). Kept as the exact JSON so you can
+/// send them back unchanged in the assistant history.
+public struct ChatReasoningDetail: Sendable, Equatable, Codable {
+  public let raw: JSONValue
+
+  public init(raw: JSONValue) { self.raw = raw }
+  public init(from decoder: any Decoder) throws { raw = try JSONValue(from: decoder) }
+  public func encode(to encoder: any Encoder) throws { try raw.encode(to: encoder) }
+
+  /// `reasoning.text`, `reasoning.summary` or `reasoning.encrypted`.
+  public var type: String? { raw["type"]?.stringValue }
+  public var text: String? { raw["text"]?.stringValue }
+  public var summary: String? { raw["summary"]?.stringValue }
+}
+
+/// A conversation message.
+///
+/// `assistant` history may carry `toolCalls` (with `content` null or omitted) and the reasoning the
+/// model returned; only those assistant messages may omit `content`. A `tool` message answers one call
+/// through `toolCallId` and must include string content.
+public struct ChatMessage: Sendable, Equatable, Encodable {
+  public enum Content: Sendable, Equatable {
+    case text(String)
+    case parts([ChatContentPart])
+    /// An explicit JSON `null` (assistant tool-call history).
+    case null
+  }
+
+  public var role: ChatRole
+  /// nil leaves `content` out of the request.
+  public var content: Content?
+  public var toolCalls: [ChatToolCall]?
+  public var toolCallId: String?
+  public var reasoning: String?
+  /// Alias of `reasoning` in assistant history. Send only one of the two.
+  public var reasoningContent: String?
+  public var reasoningDetails: [ChatReasoningDetail]?
+
+  public init(
+    role: ChatRole, content: Content?, toolCalls: [ChatToolCall]? = nil, toolCallId: String? = nil,
+    reasoning: String? = nil, reasoningContent: String? = nil, reasoningDetails: [ChatReasoningDetail]? = nil
+  ) {
+    self.role = role
+    self.content = content
+    self.toolCalls = toolCalls
+    self.toolCallId = toolCallId
+    self.reasoning = reasoning
+    self.reasoningContent = reasoningContent
+    self.reasoningDetails = reasoningDetails
+  }
+
+  public static func system(_ text: String) -> ChatMessage { ChatMessage(role: .system, content: .text(text)) }
+  public static func user(_ text: String) -> ChatMessage { ChatMessage(role: .user, content: .text(text)) }
+  public static func user(_ parts: [ChatContentPart]) -> ChatMessage {
+    ChatMessage(role: .user, content: .parts(parts))
+  }
+  public static func assistant(_ text: String) -> ChatMessage {
+    ChatMessage(role: .assistant, content: .text(text))
+  }
+  /// The answer to one tool call.
+  public static func tool(callId: String, content: String) -> ChatMessage {
+    ChatMessage(role: .tool, content: .text(content), toolCallId: callId)
+  }
+
+  /// The assistant's reply as history for the next turn: its content (left out when it had none), tool
+  /// calls and reasoning, unchanged.
+  public static func assistant(replyingWith message: ChatResponseMessage) -> ChatMessage {
+    ChatMessage(
+      role: .assistant, content: message.content.map { .text($0) }, toolCalls: message.toolCalls,
+      reasoning: message.reasoning, reasoningDetails: message.reasoningDetails)
+  }
+
+  private enum Keys: String, CodingKey {
+    case role, content, reasoning
+    case toolCalls = "tool_calls"
+    case toolCallId = "tool_call_id"
+    case reasoningContent = "reasoning_content"
+    case reasoningDetails = "reasoning_details"
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: Keys.self)
+    try container.encode(role, forKey: .role)
+    switch content {
+    case .text(let text)?: try container.encode(text, forKey: .content)
+    case .parts(let parts)?: try container.encode(parts, forKey: .content)
+    case .null?: try container.encodeNil(forKey: .content)
+    case nil: break
+    }
+    try container.encodeIfPresent(toolCalls, forKey: .toolCalls)
+    try container.encodeIfPresent(toolCallId, forKey: .toolCallId)
+    try container.encodeIfPresent(reasoning, forKey: .reasoning)
+    try container.encodeIfPresent(reasoningContent, forKey: .reasoningContent)
+    try container.encodeIfPresent(reasoningDetails, forKey: .reasoningDetails)
+  }
+}
+
+/// A chat request: the OpenAI-compatible fields AI Pay accepts.
+///
+/// Every field you set is sent verbatim and the server validates it; nothing you did not set is sent.
+/// Sampling parameters, `tools`, `responseFormat`, `logprobs` and `modalities` are each admitted only
+/// on models that support them (400 `model_parameter_unsupported` / `modality_unsupported` otherwise,
+/// before any hold). Pick models from `models.list()` (`aipay.capabilities`) rather than hard-coding.
+public struct ChatParams: Sendable, Equatable {
+  /// The exact id from `models.list()` (the SDK sends it unchanged).
+  public var model: String
+  public var messages: [ChatMessage]
+  public var maxTokens: Int?
+
+  public var temperature: Double?
+  public var topP: Double?
+  public var topK: Int?
+  public var minP: Double?
+  public var topA: Double?
+  public var frequencyPenalty: Double?
+  public var presencePenalty: Double?
+  public var repetitionPenalty: Double?
+  public var seed: Int?
+  public var stop: ChatStop?
+  public var logitBias: [String: Double]?
+
+  public var responseFormat: ChatResponseFormat?
+  public var structuredOutputs: Bool?
+  /// Function calling; needs a model that declares `tools` (see `aipay.capabilities`).
+  public var tools: [ChatTool]?
+  public var toolChoice: ChatToolChoice?
+  public var parallelToolCalls: Bool?
+  /// Token log probabilities (`topLogprobs` 0–20 needs `logprobs: true`).
+  public var logprobs: Bool?
+  public var topLogprobs: Int?
+  /// Output modalities, always including `"text"`. `["text", "audio"]` needs `audio` and streaming.
+  public var modalities: [String]?
+  public var audio: ChatAudioOutputParams?
+
+  /// Overrides the generated Idempotency-Key. To learn the outcome of a request whose response was
+  /// lost, resend the same payload with the original key.
+  public var idempotencyKey: String?
+  /// Overrides the generated Replay-Key (the key of the stored response capsule); keep it as a pair
+  /// with `idempotencyKey`.
+  public var replayKey: String?
+
+  public init(model: String, messages: [ChatMessage], maxTokens: Int? = nil) {
+    self.model = model
+    self.messages = messages
+    self.maxTokens = maxTokens
+  }
+}
+
+extension ChatParams: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+  // The Replay-Key decrypts the stored response: never print it.
+  public var description: String {
+    "ChatParams(model: \(model), messages: \(messages.count), maxTokens: \(maxTokens.map(String.init) ?? "nil"), idempotencyKey: \(idempotencyKey ?? "nil"), replayKey: \(replayKey == nil ? "nil" : "<redacted>"))"
+  }
+  public var debugDescription: String { description }
+  public var customMirror: Mirror {
+    Mirror(
+      self,
+      children: [
+        "model": model, "messages": messages, "maxTokens": maxTokens as Any,
+        "idempotencyKey": idempotencyKey as Any, "replayKey": (replayKey == nil ? nil : "<redacted>") as Any,
+      ], displayStyle: .struct)
+  }
+}
+
+/// The JSON body of POST /v1/chat/completions.
+struct ChatRequestBody: Encodable {
+  let params: ChatParams
+  let maxTokens: Int?
+  let stream: Bool
+
+  private enum Keys: String, CodingKey {
+    case model, messages, temperature, seed, stop, tools, logprobs, modalities, audio, stream
+    case maxTokens = "max_tokens"
+    case topP = "top_p"
+    case topK = "top_k"
+    case minP = "min_p"
+    case topA = "top_a"
+    case frequencyPenalty = "frequency_penalty"
+    case presencePenalty = "presence_penalty"
+    case repetitionPenalty = "repetition_penalty"
+    case logitBias = "logit_bias"
+    case responseFormat = "response_format"
+    case structuredOutputs = "structured_outputs"
+    case toolChoice = "tool_choice"
+    case parallelToolCalls = "parallel_tool_calls"
+    case topLogprobs = "top_logprobs"
+  }
+
+  func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: Keys.self)
+    try c.encode(params.model, forKey: .model)
+    try c.encode(params.messages, forKey: .messages)
+    try c.encodeIfPresent(maxTokens, forKey: .maxTokens)
+    try c.encodeIfPresent(params.temperature, forKey: .temperature)
+    try c.encodeIfPresent(params.topP, forKey: .topP)
+    try c.encodeIfPresent(params.topK, forKey: .topK)
+    try c.encodeIfPresent(params.minP, forKey: .minP)
+    try c.encodeIfPresent(params.topA, forKey: .topA)
+    try c.encodeIfPresent(params.frequencyPenalty, forKey: .frequencyPenalty)
+    try c.encodeIfPresent(params.presencePenalty, forKey: .presencePenalty)
+    try c.encodeIfPresent(params.repetitionPenalty, forKey: .repetitionPenalty)
+    try c.encodeIfPresent(params.seed, forKey: .seed)
+    try c.encodeIfPresent(params.stop, forKey: .stop)
+    try c.encodeIfPresent(params.logitBias, forKey: .logitBias)
+    try c.encodeIfPresent(params.responseFormat, forKey: .responseFormat)
+    try c.encodeIfPresent(params.structuredOutputs, forKey: .structuredOutputs)
+    try c.encodeIfPresent(params.tools, forKey: .tools)
+    try c.encodeIfPresent(params.toolChoice, forKey: .toolChoice)
+    try c.encodeIfPresent(params.parallelToolCalls, forKey: .parallelToolCalls)
+    try c.encodeIfPresent(params.logprobs, forKey: .logprobs)
+    try c.encodeIfPresent(params.topLogprobs, forKey: .topLogprobs)
+    try c.encodeIfPresent(params.modalities, forKey: .modalities)
+    try c.encodeIfPresent(params.audio, forKey: .audio)
+    if stream { try c.encode(true, forKey: .stream) }
+  }
+
+  func serialized() throws -> Data {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(self)
+  }
+}
