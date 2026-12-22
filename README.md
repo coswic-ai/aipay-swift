@@ -1,6 +1,6 @@
 # AI Pay Swift SDK (iOS, macOS)
 
-> **Invitation-only beta.** AI Pay's production environment is in a free beta limited to invited users: only invited users can create an account and use the service, and public registration is not open. Your users must also be invited before their first sign-in through your app's "Sign in with AI Pay". Create your app in the Console, then integrate with its public client ID and the flow below.
+> **Open sign-up.** Anyone can open an AI Pay account with a Coswic account; no invitation is needed, and the same goes for your users the first time they use your app's "Sign in with AI Pay". New accounts have no free credit; top up and you can use AI. Create your app in the Console, then integrate with its public client ID and the flow below.
 
 Sign users in with AI Pay and call models from an iOS or macOS app; each response carries its receipt (what the user was charged). The package has no dependencies.
 
