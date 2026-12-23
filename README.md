@@ -6,7 +6,7 @@ Sign users in with AI Pay and call models from an iOS or macOS app; each respons
 
 - iOS 15+, macOS 12+ (visionOS works too); Swift 6 toolchain (Xcode 16 or later).
 - An https callback (`https://yourapp.com/…`) needs iOS 17.4 / macOS 14.4 or later; a reverse-domain custom scheme works on every supported version.
-- **Developer guide**: https://ai-pay.coswic.ai/docs?lang=en (the "iOS (Swift)" section) — scopes, request rules, receipts, retry discipline, error codes.
+- **Developer guide**: https://ai-pay.coswic.ai/docs?lang=en — scopes, request rules, receipts, retry discipline, error codes.
 - **Models and prices**: https://ai-pay.coswic.ai/models?lang=en (JSON at `GET /v1/models`). Use the exact model `id` from the catalog.
 
 The examples use placeholder hosts (`https://api.aipay.example`, `https://auth.aipay.example`); use the API base and authorization server of the environment you integrate with — the developer guide fetched from that environment has both filled in.
@@ -16,7 +16,7 @@ The examples use placeholder hosts (`https://api.aipay.example`, `https://auth.a
 Swift Package Manager, in Xcode (File → Add Package Dependencies) or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.1.0"),
+.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.2.0"),
 // target dependency:
 .product(name: "AIPay", package: "aipay-swift"),
 ```
@@ -108,13 +108,40 @@ for try await event in stream {
 - After the receipt the charge is booked; a disconnect then is harmless.
 - `ChatParams` also takes images, audio and files (`ChatContentPart`), tools (`ChatTool`, `ChatToolChoice`), structured output (`ChatResponseFormat`), logprobs, `modalities` and `audio`. Send only what the model's `capabilities` declare.
 
+### Reasoning and media requests (0.2.0)
+
+Use your signed-in `client` and run only the call you need after confirming the cost.
+
+Choose exact IDs from `GET /v1/models` with `aipay.availability.status` set to `available`. In order the examples need chat (`operation` is `chat` or absent), `audio_transcription`, `embeddings` and `image_generation`. Disable the action if no matching model is available. Chat, transcription and images require `ai.chat.create wallet.charge`. Embeddings require separate consent for `ai.embeddings.create wallet.charge`.
+
+Read `aipay.capabilities.reasoning` first. Use `low` only if it appears in `supported_efforts`. You can also set the effort with `reasoning_effort`. When `mandatory: true` you cannot turn reasoning off. A missing or `null` value means unknown. Only show the off switch if `can_disable: true` and send just `reasoning: {enabled: false}` to disable it. `include_reasoning: false` or `reasoning.exclude: true` hides the reasoning. Reasoning tokens can still cost money. Choose a cache lifetime from `aipay.capabilities.prompt_cache.cache_control_ttls`. Omitting the lifetime requires `5m`. TypeScript and Python take `cache_control` on a content part. Swift uses `.cached(.text("Hello"), ttl: "5m")` and Kotlin uses `ChatContentPart.Cached(ChatContentPart.Text("Hello"), "5m")`.
+
+`max_completion_tokens` is an alias for `max_tokens`. If you send both, give them the same value.
+Chat accepts `n` of 1 only. `usage` and `stream_options` are compatibility options and cannot suppress a receipt.
+Use `maxCompletionTokens`, `maxTokens`, `streamOptions`, `reasoningEffort` and `includeReasoning` for the corresponding request fields. `ChatParams` also accepts `n`, `usage` and `reasoning`.
+
+```swift
+var params = ChatParams(model: chatID, messages: [.user("Hello")])
+params.reasoning = .init(effort: "low")
+params.includeReasoning = false
+let answer = try await client.chat.completions.create(params)
+let transcript = try await client.audio.transcriptions.create(
+  model: speechID, inputAudio: .init(bytes: recording, format: "wav"), language: "zh")
+let vector = try await client.embeddings.create(model: vectorID, input: "Hello")
+let picture = try await client.images.generate(model: imageID, prompt: "A blue boat")
+```
+
+For transcription choose a model that accepts WAV. Use standard base64 without a URL prefix for TypeScript and Python, `Data` for Swift or `ByteArray` for Kotlin. Read `text` for the transcript. An empty string means silence. A receipt-only replay omits the transcript. Without a Replay-Key, a lost reply can leave you with a charge and no way to retrieve the transcript. Transcription, embedding and image calls have no automatic retries. Securely preserve the original payload, request keys and `aipay.request_id`. Check the original request if the outcome is unknown.
+
+Media calls send one POST. On a 401 they return the error without automatically renewing the token or resending the request. Before a media call, generate and securely save your own `idempotencyKey` and `replayKey` with the original payload. A timeout or cancellation can occur after charging, before the SDK can give you the generated keys. Check the original outcome before sending anything else.
+
 ## 4. Request keys and retries
 
 - Every chat request gets an `Idempotency-Key` (UUID). Every error it can end with keeps the pair: `requestKeysOf(error)`. A same-key resend of a settled request returns its receipt and charges nothing again. Until the request is settled (a moment after its response; longer after an unknown outcome, while AI Pay confirms the cost upstream) the resend answers `IdempotencyConflictError` with `reason == "in_flight"`: wait and send it again. **A same-key POST is not read-only**: if the original never arrived, it can run now.
 - The `Replay-Key` is opt-in: `AIPayClient.Options(autoReplayKey: true)` generates one per request, so a resend within 15 minutes returns the original content instead of the receipt alone.
-- Automatic retries, with the same keys and exponential backoff that honors `Retry-After` (`maxRetries`, default 2): `ProviderError` with `retryable == true`, `RateLimitedError` (429) and requests that got no response. Never retried automatically: unknown outcomes (`outcomeUnknown`), error frames inside a stream, failures while reading a response body, price refusals (`pricing_stale`, `model_price_unavailable`) and cancellation.
-- 401: the session renews the token once and the same request is sent again with the same keys (never with the token of a later sign-in). A 401 that reaches your code means the token could not be renewed: `ConnectError.signInRequired` means sign in again. An `AIPayApiError` with status 401 or another `ConnectError` keeps the session, so try again later: the API could not check the token for a moment, or there is no refresh token (the access token then serves until it expires). The exception: tokens with neither a refresh token nor a known expiry end the session at that 401 (`isSignedIn` turns false and the next call throws `.signInRequired`).
-- 422 `budget_exceeded`: `maxTokens` is shrunk from `max_affordable_uusd` and the request is sent once more with new keys (nothing ran on a 422). Turn it off with `shrinkOnBudgetExceeded: false`.
+- Automatic chat retries, with the same keys and exponential backoff that honors `Retry-After` (`maxRetries`, default 2): `ProviderError` with `retryable == true`, `RateLimitedError` (429) and requests that got no response. Never retried automatically: unknown outcomes (`outcomeUnknown`), error frames inside a stream, failures while reading a response body, price refusals (`pricing_stale`, `model_price_unavailable`) and cancellation.
+- On a chat 401 the session renews the token once and the same request is sent again with the same keys (never with the token of a later sign-in). A 401 that reaches your code means the token could not be renewed: `ConnectError.signInRequired` means sign in again. An `AIPayApiError` with status 401 or another `ConnectError` keeps the session, so try again later: the API could not check the token for a moment, or there is no refresh token (the access token then serves until it expires). The exception: tokens with neither a refresh token nor a known expiry end the session at that 401 (`isSignedIn` turns false and the next call throws `.signInRequired`).
+- Chat 422 `budget_exceeded`: `maxTokens` is shrunk from `max_affordable_uusd` and the request is sent once more with new keys (nothing ran on a 422). Turn it off with `shrinkOnBudgetExceeded: false`.
 
 ## 5. Errors
 
@@ -137,7 +164,7 @@ Every network call goes through `AIPayHTTPTransport`; pass your own to `AIPayCli
 
 ## Not included yet
 
-Embeddings, image generation, live audio, webhooks, web search.
+Live audio, webhooks, web search.
 
 ## License
 

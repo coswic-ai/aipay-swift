@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- Send reasoning controls, explicit cache breakpoints, `max_completion_tokens`, `n`, `stream_options` and `usage`. Preserve the chosen token-limit spelling on a budget retry.
+- Add `client.audio.transcriptions.create` with receipt recovery and no automatic retries.
+- Add `client.embeddings.create` and `client.images.generate`. Read reasoning and prompt cache capabilities from the model list.
+- Include the new cached content part in exhaustive switches over chat parts.
+
 ## 0.1.0
 
 First release of the AI Pay Swift SDK (iOS 15+, macOS 12+; no dependencies).

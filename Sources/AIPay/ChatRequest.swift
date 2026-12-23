@@ -29,6 +29,8 @@ public struct ChatOpenValue: RawRepresentable, Sendable, Hashable, Codable, Expr
 /// `audio_input`, `native_pdf_input`); a model that cannot take a part refuses it with 400 before
 /// anything is charged.
 public enum ChatContentPart: Sendable, Equatable {
+  /// Put one ephemeral cache breakpoint on a part. Use a published cacheControlTTLs value (default 5m).
+  indirect case cached(ChatContentPart, ttl: ChatOpenValue? = nil)
   case text(String)
   /// An inline image. `url` must be a `data:image/...;base64,...` URL: https image URLs are refused
   /// before any hold (the gateway never fetches user-supplied URLs). `detail`: `low`, `high` or `auto`.
@@ -43,7 +45,8 @@ public enum ChatContentPart: Sendable, Equatable {
 
 extension ChatContentPart: Encodable {
   private enum Keys: String, CodingKey {
-    case type, text, url, detail, data, format, filename
+    case type, text, url, detail, data, format, filename, ttl
+    case cacheControl = "cache_control"
     case imageURL = "image_url"
     case inputAudio = "input_audio"
     case file
@@ -53,6 +56,15 @@ extension ChatContentPart: Encodable {
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: Keys.self)
     switch self {
+    case .cached(let part, let ttl):
+      if case .cached = part {
+        throw EncodingError.invalidValue("cache_control", .init(
+          codingPath: encoder.codingPath, debugDescription: "Only one cache breakpoint per content part"))
+      }
+      try part.encode(to: encoder)
+      var control = container.nestedContainer(keyedBy: Keys.self, forKey: .cacheControl)
+      try control.encode("ephemeral", forKey: .type)
+      try control.encodeIfPresent(ttl, forKey: .ttl)
     case .text(let text):
       try container.encode("text", forKey: .type)
       try container.encode(text, forKey: .text)
@@ -309,6 +321,38 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   }
 }
 
+/// Only select efforts published for this model. Excluding the reasoning hides it without
+/// changing the output charge. A reasoning token budget and an effort are mutually exclusive.
+public struct ReasoningOptions: Sendable, Equatable, Encodable {
+  public var effort: String?
+  public var maxTokens: Int?
+  public var exclude: Bool?
+  public var enabled: Bool?
+
+  public init(effort: String? = nil, maxTokens: Int? = nil, exclude: Bool? = nil, enabled: Bool? = nil) {
+    self.effort = effort
+    self.maxTokens = maxTokens
+    self.exclude = exclude
+    self.enabled = enabled
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case effort, exclude, enabled
+    case maxTokens = "max_tokens"
+  }
+}
+
+public struct StreamOptions: Sendable, Equatable, Encodable {
+  public var includeUsage: Bool?
+  public init(includeUsage: Bool? = nil) { self.includeUsage = includeUsage }
+  private enum CodingKeys: String, CodingKey { case includeUsage = "include_usage" }
+}
+
+public struct UsageOptions: Sendable, Equatable, Encodable {
+  public var include: Bool?
+  public init(include: Bool? = nil) { self.include = include }
+}
+
 /// A chat request: the OpenAI-compatible fields AI Pay accepts.
 ///
 /// Every field you set is sent verbatim and the server validates it; nothing you did not set is sent.
@@ -320,6 +364,13 @@ public struct ChatParams: Sendable, Equatable {
   public var model: String
   public var messages: [ChatMessage]
   public var maxTokens: Int?
+  public var maxCompletionTokens: Int?
+  public var n: Int?
+  public var streamOptions: StreamOptions?
+  public var usage: UsageOptions?
+  public var reasoning: ReasoningOptions?
+  public var reasoningEffort: String?
+  public var includeReasoning: Bool?
 
   public var temperature: Double?
   public var topP: Double?
@@ -379,12 +430,16 @@ extension ChatParams: CustomStringConvertible, CustomDebugStringConvertible, Cus
 /// The JSON body of POST /v1/chat/completions.
 struct ChatRequestBody: Encodable {
   let params: ChatParams
-  let maxTokens: Int?
   let stream: Bool
 
   private enum Keys: String, CodingKey {
     case model, messages, temperature, seed, stop, tools, logprobs, modalities, audio, stream
     case maxTokens = "max_tokens"
+    case maxCompletionTokens = "max_completion_tokens"
+    case n, usage, reasoning
+    case streamOptions = "stream_options"
+    case reasoningEffort = "reasoning_effort"
+    case includeReasoning = "include_reasoning"
     case topP = "top_p"
     case topK = "top_k"
     case minP = "min_p"
@@ -404,7 +459,14 @@ struct ChatRequestBody: Encodable {
     var c = encoder.container(keyedBy: Keys.self)
     try c.encode(params.model, forKey: .model)
     try c.encode(params.messages, forKey: .messages)
-    try c.encodeIfPresent(maxTokens, forKey: .maxTokens)
+    try c.encodeIfPresent(params.maxTokens, forKey: .maxTokens)
+    try c.encodeIfPresent(params.maxCompletionTokens, forKey: .maxCompletionTokens)
+    try c.encodeIfPresent(params.n, forKey: .n)
+    try c.encodeIfPresent(params.streamOptions, forKey: .streamOptions)
+    try c.encodeIfPresent(params.usage, forKey: .usage)
+    try c.encodeIfPresent(params.reasoning, forKey: .reasoning)
+    try c.encodeIfPresent(params.reasoningEffort, forKey: .reasoningEffort)
+    try c.encodeIfPresent(params.includeReasoning, forKey: .includeReasoning)
     try c.encodeIfPresent(params.temperature, forKey: .temperature)
     try c.encodeIfPresent(params.topP, forKey: .topP)
     try c.encodeIfPresent(params.topK, forKey: .topK)

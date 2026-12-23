@@ -36,15 +36,16 @@ struct AIPayEnvironment: Sendable {
 /// - `chat.completions.create` / `stream`: an Idempotency-Key (UUID) is generated for every request, and
 ///   a Replay-Key when `autoReplayKey` is on. Every error a request ends with keeps that pair
 ///   (`requestKeysOf(error)`): resend the same payload with it to learn the outcome of a lost response.
-/// - Automatic retries, with the same keys and exponential backoff that honors `Retry-After`: only
+/// - Automatic chat retries, with the same keys and exponential backoff that honors `Retry-After`: only
 ///   `ProviderError` with `retryable: true`, `RateLimitedError`, and a request that got no response. A
 ///   same-key POST is not read-only. Unknown-outcome errors, error frames inside a stream and failures
 ///   while reading a response body are never retried automatically.
-/// - A 401 makes the token provider renew the token once and the same request is sent again (same
+/// - A chat 401 makes the token provider renew the token once and the same request is sent again (same
 ///   keys): nothing ran on a 401.
-/// - 422 `budget_exceeded`: by default `maxTokens` is shrunk from `max_affordable_uusd` and the request
+/// - Chat 422 `budget_exceeded`: by default `maxTokens` is shrunk from `max_affordable_uusd` and the request
 ///   is sent once more with new keys (a 422 ran nothing and took no key; the payload changed).
 ///
+/// Media calls send one POST. A 401 is returned to the caller without automatic renewal or retry.
 /// Tokens and the Replay-Key travel only in headers; the SDK logs nothing.
 public final class AIPayClient: Sendable {
   public struct Options: Sendable {
@@ -205,7 +206,7 @@ final class ClientCore: Sendable {
     let maxRetries = max(0, options.maxRetries)
     var idempotencyKey = params.idempotencyKey ?? AIPayCrypto.randomUUID()
     var replayKey = params.replayKey ?? (options.autoReplayKey ? generateReplayKey() : nil)
-    var maxTokens = params.maxTokens
+    var requestParams = params
     var shrunk = false
     var renewed = false
     var retriesLeft = maxRetries
@@ -213,7 +214,7 @@ final class ClientCore: Sendable {
 
     while true {
       let keys = RequestKeys(idempotencyKey: idempotencyKey, replayKey: replayKey)
-      let body = try ChatRequestBody(params: params, maxTokens: maxTokens, stream: stream).serialized()
+      let body = try ChatRequestBody(params: requestParams, stream: stream).serialized()
       var headers = [
         "Authorization": "Bearer \(token)",
         "Content-Type": "application/json",
@@ -298,10 +299,14 @@ final class ClientCore: Sendable {
         // Affordable output tokens, keeping 5% for the input cost (the SDK cannot price the prompt).
         let affordable = mulDiv(maxAffordable, 95 * 1_000_000, outPerMillion, times: 100)
       {
-        var current = maxTokens
+        var current = requestParams.maxTokens ?? requestParams.maxCompletionTokens
         if current == nil { current = await defaultMaxTokens(model: params.model) }
-        if affordable >= 1, current == nil || affordable < Int64(current!), !Task.isCancelled {
-          maxTokens = Int(clamping: affordable)
+        if affordable >= 1, affordable > Int64(params.reasoning?.maxTokens ?? 0),
+          current == nil || affordable < Int64(current!), !Task.isCancelled {
+          if params.maxCompletionTokens == nil || params.maxTokens != nil {
+            requestParams.maxTokens = Int(clamping: affordable)
+          }
+          if params.maxCompletionTokens != nil { requestParams.maxCompletionTokens = Int(clamping: affordable) }
           shrunk = true
           // 422 = never executed, nothing charged, key not taken; the payload changed, so it is a new
           // request with its own keys.

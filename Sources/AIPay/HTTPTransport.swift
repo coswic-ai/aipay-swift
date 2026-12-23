@@ -61,7 +61,8 @@ public protocol AIPayHTTPTransport: Sendable {
 let maxResponseBodyBytes = 64 * 1024 * 1024
 
 struct ResponseBodyTooLarge: Error, CustomStringConvertible {
-  var description: String { "response body exceeded \(maxResponseBodyBytes) bytes" }
+  let limit: Int
+  var description: String { "response body exceeded \(limit) bytes" }
 }
 
 extension AIPayHTTPResponse {
@@ -70,7 +71,7 @@ extension AIPayHTTPResponse {
     var data = Data()
     for try await chunk in body {
       data.append(chunk)
-      if data.count > limit { throw ResponseBodyTooLarge() }
+      if data.count > limit { throw ResponseBodyTooLarge(limit: limit) }
     }
     // A cancelled reader sees the stream end early: never hand back a partial body as complete.
     try Task.checkCancellation()

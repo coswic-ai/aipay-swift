@@ -1,0 +1,248 @@
+import Foundation
+
+extension AIPayClient {
+  public var audio: Audio { Audio(transcriptions: Transcriptions(core: core)) }
+  public var embeddings: Embeddings { Embeddings(core: core) }
+  public var images: Images { Images(core: core) }
+
+  public struct Audio: Sendable {
+    public let transcriptions: Transcriptions
+  }
+
+  public struct Transcriptions: Sendable {
+    let core: ClientCore
+
+    /// One audio file. Use a format and response format published for this model.
+    public func create(
+      model: String, inputAudio: TranscriptionAudio, language: String? = nil, prompt: String? = nil,
+      responseFormat: String? = nil, idempotencyKey: String? = nil, replayKey: String? = nil
+    ) async throws -> TranscriptionResult {
+      guard validBase64(inputAudio.data, maximum: 24_000_000) else { throw MediaError.invalidAudio }
+      var payload: [String: JSONValue] = [
+        "model": .string(model),
+        "input_audio": ["format": .string(inputAudio.format), "data": .string(inputAudio.data)],
+      ]
+      payload["language"] = language.map(JSONValue.string)
+      payload["prompt"] = prompt.map(JSONValue.string)
+      payload["response_format"] = responseFormat.map(JSONValue.string)
+      return try await core.postMedia(
+        "/v1/audio/transcriptions", payload: payload, idempotencyKey: idempotencyKey, replayKey: replayKey
+      ) { json, receipt, keys in
+        let text = json["text"]?.stringValue
+        let seconds = json["usage"]?["seconds"]?.doubleValue
+        if json["usage"] != nil {
+          guard json["usage"]?["type"]?.stringValue == "duration", let seconds, seconds.isFinite,
+            seconds >= 0 else { throw MediaError.invalidResponse }
+        }
+        if json["text"] != nil {
+          guard text != nil, seconds != nil else { throw MediaError.invalidResponse }
+        } else if receipt.replayed != true {
+          throw MediaError.invalidResponse
+        }
+        return TranscriptionResult(
+          model: model, text: text, seconds: seconds, aipay: receipt, requestKeys: keys, raw: json)
+      }
+    }
+  }
+
+  public struct Embeddings: Sendable {
+    let core: ClientCore
+
+    /// One string and one float vector. Needs the ai.embeddings.create and wallet.charge scopes.
+    public func create(
+      model: String, input: String, encodingFormat: String? = nil, idempotencyKey: String? = nil,
+      replayKey: String? = nil
+    ) async throws -> EmbeddingResult {
+      guard !input.isEmpty, input.utf8.count <= 32_768, encodingFormat == nil || encodingFormat == "float"
+      else { throw MediaError.invalidInput }
+      var payload: [String: JSONValue] = ["model": .string(model), "input": .string(input)]
+      payload["encoding_format"] = encodingFormat.map(JSONValue.string)
+      return try await core.postMedia(
+        "/v1/embeddings", payload: payload, idempotencyKey: idempotencyKey, replayKey: replayKey, limit: 1_048_576
+      ) { json, receipt, keys in
+        guard json["object"]?.stringValue == "list", let items = json["data"]?.arrayValue,
+          items.count == 1 || (items.isEmpty && receipt.replayed == true)
+        else { throw MediaError.invalidResponse }
+        let data = try items.map { item in
+          guard item["object"]?.stringValue == "embedding", item["index"]?.intValue == 0,
+            let values = item["embedding"]?.arrayValue, (1...16_384).contains(values.count)
+          else { throw MediaError.invalidResponse }
+          let vector = try values.map { value -> Double in
+            guard let number = value.doubleValue, number.isFinite else { throw MediaError.invalidResponse }
+            return number
+          }
+          return EmbeddingItem(embedding: vector)
+        }
+        if let usage = json["usage"] {
+          guard let tokens = usage["prompt_tokens"]?.intValue, tokens >= 0, usage["total_tokens"]?.intValue == tokens
+          else { throw MediaError.invalidResponse }
+        }
+        return EmbeddingResult(model: model, data: data, aipay: receipt, requestKeys: keys, raw: json)
+      }
+    }
+  }
+
+  public struct Images: Sendable {
+    let core: ClientCore
+
+    /// Generates both keys by default. Save them with the payload for encrypted image recovery.
+    public func generate(
+      model: String, prompt: String, n: Int? = nil, aspectRatio: String? = nil, outputFormat: String? = nil,
+      idempotencyKey: String? = nil, replayKey: String? = nil
+    ) async throws -> ImageGenerationResult {
+      guard !prompt.isEmpty, prompt.utf8.count <= 16_384, (1...10).contains(n ?? 1)
+      else { throw MediaError.invalidInput }
+      var payload: [String: JSONValue] = ["model": .string(model), "prompt": .string(prompt)]
+      payload["n"] = n.map { .number(Double($0)) }
+      payload["aspect_ratio"] = aspectRatio.map(JSONValue.string)
+      payload["output_format"] = outputFormat.map(JSONValue.string)
+      return try await core.postMedia(
+        "/v1/images", payload: payload, idempotencyKey: idempotencyKey, replayKey: replayKey ?? generateReplayKey()
+      ) { json, receipt, keys in
+        guard let items = json["data"]?.arrayValue, items.count <= (n ?? 1),
+          items.isEmpty ? receipt.replayed == true : (json["created"]?.intValue ?? -1) >= 0
+        else { throw MediaError.invalidResponse }
+        let data = try items.map { item in
+          guard let bytes = item["b64_json"]?.stringValue, validBase64(bytes, maximum: 5_592_408),
+            let type = item["media_type"]?.stringValue,
+            ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].contains(type)
+          else { throw MediaError.invalidResponse }
+          return GeneratedImage(b64JSON: bytes, mediaType: type)
+        }
+        if let usage = json["usage"] {
+          guard let count = usage["image_count"]?.intValue, count >= 0, items.isEmpty || count == items.count
+          else { throw MediaError.invalidResponse }
+        }
+        return ImageGenerationResult(model: model, data: data, aipay: receipt, requestKeys: keys, raw: json)
+      }
+    }
+  }
+}
+
+/// In-memory file bytes, sent as standard padded base64 without a URL prefix.
+public struct TranscriptionAudio: Sendable {
+  public let data: String
+  public let format: String
+
+  public init(data: String, format: String) {
+    self.data = data
+    self.format = format
+  }
+
+  public init(bytes: Data, format: String) {
+    self.init(data: bytes.base64EncodedString(), format: format)
+  }
+}
+
+extension TranscriptionAudio: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+  public var description: String { "TranscriptionAudio(data: <redacted>)" }
+  public var debugDescription: String { description }
+  public var customMirror: Mirror {
+    Mirror(self, children: ["data": "<redacted>"], displayStyle: .struct)
+  }
+}
+
+public struct TranscriptionResult: Sendable {
+  public let model: String
+  /// Nil on a receipt-only replay. An empty string is a valid silent transcript.
+  public let text: String?
+  public let seconds: Double?
+  public let aipay: AIPayReceipt
+  public let requestKeys: RequestKeys
+  /// The complete response, including verbose segments and words when supplied.
+  public let raw: JSONValue
+}
+
+public struct EmbeddingItem: Sendable {
+  public let embedding: [Double]
+}
+
+public struct EmbeddingResult: Sendable {
+  public let model: String
+  /// Empty on a receipt-only replay.
+  public let data: [EmbeddingItem]
+  public let aipay: AIPayReceipt
+  public let requestKeys: RequestKeys
+  public let raw: JSONValue
+}
+
+public struct GeneratedImage: Sendable {
+  /// Opaque data. Never insert SVG into a document as markup.
+  public let b64JSON: String
+  public let mediaType: String
+}
+
+public struct ImageGenerationResult: Sendable {
+  public let model: String
+  /// Empty on a receipt-only replay.
+  public let data: [GeneratedImage]
+  public let aipay: AIPayReceipt
+  public let requestKeys: RequestKeys
+  public let raw: JSONValue
+}
+
+public enum MediaError: Error, Sendable {
+  case invalidAudio, invalidInput, invalidKeys, invalidResponse
+}
+
+private func validBase64(_ value: String, maximum: Int) -> Bool {
+  let bytes = value.utf8
+  guard !bytes.isEmpty, bytes.count <= maximum, bytes.count % 4 == 0 else { return false }
+  var padding = 0
+  for byte in bytes {
+    switch byte {
+    case 61: padding += 1
+    case 65...90, 97...122, 48...57, 43, 47: if padding > 0 { return false }
+    default: return false
+    }
+    if padding > 2 { return false }
+  }
+  return true
+}
+
+extension ClientCore {
+  /// Exactly one POST. The API can have settled a request even when reading its body fails.
+  fileprivate func postMedia<T: Sendable>(
+    _ path: String, payload: [String: JSONValue], idempotencyKey: String?, replayKey: String?,
+    limit: Int = 16_908_288, decode: (JSONValue, AIPayReceipt, RequestKeys) throws -> T
+  ) async throws -> T {
+    try checkBaseURL()
+    let id = idempotencyKey ?? AIPayCrypto.randomUUID()
+    guard (1...200).contains(id.utf8.count), id.utf8.allSatisfy({ (32...126).contains($0) }),
+      id == id.trimmingCharacters(in: .whitespaces) else { throw MediaError.invalidKeys }
+    if let replayKey {
+      guard (24...200).contains(replayKey.utf8.count), Set(replayKey.utf8).count >= 12,
+        replayKey.utf8.allSatisfy({ (33...126).contains($0) }) else { throw MediaError.invalidKeys }
+    }
+    let keys = RequestKeys(idempotencyKey: id, replayKey: replayKey)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let body = try encoder.encode(payload)
+    let response: AIPayHTTPResponse
+    do {
+      let token = try await tokenProvider.accessToken()
+      try Task.checkCancellation()
+      var headers = ["Authorization": "Bearer \(token)", "Content-Type": "application/json", "Idempotency-Key": id]
+      headers["Replay-Key"] = replayKey
+      response = try await transport.send(AIPayHTTPRequest(method: "POST", url: url(path), headers: headers, body: body))
+    } catch {
+      throw attachingRequestKeys(error, keys)
+    }
+    guard (200..<300).contains(response.status) else {
+      let data = try? await response.collectBody(limit: limit)
+      throw errorFromEnvelope(status: response.status, body: data.flatMap(JSONValue.parse), requestKeys: keys)
+    }
+    do {
+      let data = try await response.collectBody(limit: limit)
+      guard let json = JSONValue.parse(data), let block = json["aipay"], json["model"] == payload["model"]
+      else { throw MediaError.invalidResponse }
+      let receipt = AIPayReceipt(json: block)
+      guard receipt.currency == "USD", let cost = receipt.costUUsd, isDigits(cost),
+        receipt.requestId?.isEmpty == false, receipt.usageEventId?.isEmpty == false
+      else { throw MediaError.invalidResponse }
+      return try decode(json, receipt, keys)
+    } catch {
+      throw AIPayTransportError(phase: .response, status: response.status, underlying: error, requestKeys: keys)
+    }
+  }
+}

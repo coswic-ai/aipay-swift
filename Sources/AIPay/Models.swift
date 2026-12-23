@@ -29,6 +29,12 @@ public struct ModelCapabilities: Sendable, Equatable {
   /// `text`, `audio`.
   public let outputs: [String]
   public let parameters: Parameters
+  public var cacheControlTTLs: [String] { raw["prompt_cache"]?["cache_control_ttls"]?.stringArray ?? [] }
+  /// A missing catalog fact is unknown. Only offer an off switch if canDisableReasoning is true.
+  public var reasoningMandatory: Bool? { raw["reasoning"]?["mandatory"]?.boolValue }
+  public var canDisableReasoning: Bool { raw["reasoning"]?["can_disable"]?.boolValue == true }
+  public var supportedEfforts: [String] { raw["reasoning"]?["supported_efforts"]?.stringArray ?? [] }
+  public var supportsReasoningMaxTokens: Bool { raw["reasoning"]?["supports_max_tokens"]?.boolValue == true }
   /// `image_limits`, `audio_output` and `reasoning`, as published.
   public let raw: JSONValue
 
