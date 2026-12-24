@@ -104,6 +104,11 @@ public final class InsufficientBalanceError: AIPayApiError, @unchecked Sendable 
 public final class BudgetExceededError: AIPayApiError, @unchecked Sendable {
   public var which: String { details["which"]?.stringValue ?? "unknown" }
   public var limitUUsd: Int64? { microUSD("limit_uusd") }
+  /// Server-priced output ceiling, or zero when no output fits.
+  public var maxAffordableOutputTokens: Int? {
+    guard let n = details["max_affordable_output_tokens"]?.intValue, n >= 0, n <= Int(Int32.max) else { return nil }
+    return n
+  }
   public var maxAffordableUUsd: Int64? { microUSD("max_affordable_uusd") }
 }
 

@@ -7,6 +7,10 @@ import Foundation
 /// Names are the API's field names in lowerCamelCase, with `_uusd` written `UUsd` as in the TypeScript
 /// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
 public struct AIPayReceipt: Sendable, Equatable {
+  public var ignoredParameters: [String]? { raw["ignored_parameters"]?.arrayValue?.compactMap { $0.stringValue } }
+  /// The selected threshold, zero for base rates and nil when no tier applies.
+  public var priceTierAfterPromptTokens: Int? { raw["price_tier_after_prompt_tokens"]?.intValue }
+  public var appliedMaxOutputTokens: Int? { raw["applied_max_output_tokens"]?.intValue }
   /// Three compatibility fields: equal to `referenceBaseUUsd`, `aipayMarkupUUsd` and
   /// `appServiceFeeUUsd`. `providerCostUUsd` is the pricing reference base, not the upstream's cost.
   public struct Breakdown: Sendable, Equatable {

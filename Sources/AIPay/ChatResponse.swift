@@ -2,12 +2,19 @@ import Foundation
 
 /// Token counts of a chat request (OpenAI-compatible `usage`). The amounts charged are in the receipt.
 public struct ChatUsage: Sendable, Equatable {
+  /// Completion creation time on a receipt event, in Unix seconds.
+  public let created: Int?
+  public var cachedTokens: Int? { raw["prompt_tokens_details"]?["cached_tokens"]?.intValue }
+  public var cacheWriteTokens: Int? { raw["prompt_tokens_details"]?["cache_write_tokens"]?.intValue }
+  public var reasoningTokens: Int? { raw["completion_tokens_details"]?["reasoning_tokens"]?.intValue }
+  public var webSearchRequests: Int? { raw["server_tool_use_details"]?["web_search_requests"]?.intValue }
   public let promptTokens: Int
   public let completionTokens: Int
   public let totalTokens: Int
   public let raw: JSONValue
 
-  init(json: JSONValue?) {
+  init(json: JSONValue?, created: Int? = nil) {
+    self.created = created
     let json = json ?? .object([:])
     promptTokens = json["prompt_tokens"]?.intValue ?? 0
     completionTokens = json["completion_tokens"]?.intValue ?? 0
@@ -62,6 +69,25 @@ public struct ChatAudioReplay: Sendable, Equatable {
   public let transcript: String
 }
 
+/// A link supplied by the model. Treat it as untrusted.
+public struct ChatCitation: Sendable, Equatable {
+  public let url: String
+  public let title: String?
+  public let content: String?
+  public let startIndex: Int?
+  public let endIndex: Int?
+
+  init?(json: JSONValue) {
+    guard json["type"]?.stringValue == "url_citation", let citation = json["url_citation"],
+          let url = citation["url"]?.stringValue else { return nil }
+    self.url = url
+    title = citation["title"]?.stringValue
+    content = citation["content"]?.stringValue
+    startIndex = citation["start_index"]?.intValue
+    endIndex = citation["end_index"]?.intValue
+  }
+}
+
 /// The assistant's reply.
 ///
 /// `content` is nil when there is no text (only tool calls, a refusal, reasoning or audio). `reasoning`
@@ -69,6 +95,7 @@ public struct ChatAudioReplay: Sendable, Equatable {
 public struct ChatResponseMessage: Sendable, Equatable {
   public let role: String
   public let content: String?
+  public var annotations: [ChatCitation]? { raw["annotations"]?.arrayValue?.compactMap(ChatCitation.init(json:)) }
   public let toolCalls: [ChatToolCall]?
   public let refusal: String?
   public let reasoning: String?
@@ -106,6 +133,7 @@ public struct ChatCompletion: Sendable, Equatable {
 
   public let id: String
   public let object: String
+  public var created: Int? { raw["created"]?.intValue }
   public let model: String
   /// Empty on a receipt-only replay (a resend without the Replay-Key).
   public let choices: [Choice]
@@ -127,7 +155,7 @@ public struct ChatCompletion: Sendable, Equatable {
         index: choice["index"]?.intValue ?? offset, message: ChatResponseMessage(json: choice["message"]),
         logprobs: ChatLogprobs(json: choice["logprobs"]), finishReason: choice["finish_reason"]?.stringValue)
     }
-    usage = ChatUsage(json: json["usage"])
+    usage = ChatUsage(json: json["usage"], created: json["created"]?.intValue)
     aipay = AIPayReceipt(json: receipt)
     raw = json
   }
@@ -164,6 +192,7 @@ public struct ChatChunk: Sendable, Equatable {
     public let role: String?
     public let content: String?
     public let audio: ChatAudioDelta?
+    public let annotations: [ChatCitation]?
     public let toolCalls: [ChatToolCallDelta]?
     public let refusal: String?
     public let reasoning: String?
@@ -180,6 +209,7 @@ public struct ChatChunk: Sendable, Equatable {
 
   public let id: String
   public let object: String
+  public var created: Int? { raw["created"]?.intValue }
   public let model: String
   public let choices: [Choice]
   public let raw: JSONValue
@@ -202,6 +232,7 @@ public struct ChatChunk: Sendable, Equatable {
           role: delta["role"]?.stringValue,
           content: delta["content"]?.stringValue,
           audio: audio,
+          annotations: delta["annotations"]?.arrayValue?.compactMap(ChatCitation.init(json:)),
           toolCalls: delta["tool_calls"]?.arrayValue?.enumerated().map {
             ChatToolCallDelta(json: $0.element, position: $0.offset)
           },
@@ -225,6 +256,7 @@ public struct ChatChunk: Sendable, Equatable {
 public enum ChatStreamEvent: Sendable, Equatable {
   case delta(String, chunk: ChatChunk)
   case audio(ChatAudioDelta, chunk: ChatChunk)
+  case annotations([ChatCitation], chunk: ChatChunk)
   case toolCalls([ChatToolCallDelta], chunk: ChatChunk)
   case refusal(String, chunk: ChatChunk)
   case reasoning(String?, details: [ChatReasoningDetail]?, chunk: ChatChunk)

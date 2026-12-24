@@ -4,6 +4,55 @@ import XCTest
 @testable import AIPay
 
 final class MediaTests: XCTestCase {
+  func testNamedDeveloperAndRefusalHistory() throws {
+    let response = try ChatCompletion(json: [
+      "aipay":[:],"choices":[["message":["role":"assistant","refusal":"no"]]]
+    ])
+    let answer = try XCTUnwrap(response.choices.first?.message)
+    var params = ChatParams(model: "model", messages: [
+      .developer("task", name: "guide"), .assistant(replyingWith: answer),
+      ChatMessage(role: .user, content: .text("why?"), name: "visitor")
+    ])
+    params.reasoning = .init(summary: "concise")
+    let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(ChatRequestBody(params: params, stream: false)))
+    let messages = try XCTUnwrap(wire["messages"]?.arrayValue)
+    XCTAssertEqual(messages[0], ["role":"developer","name":"guide","content":"task"])
+    XCTAssertEqual(messages[1]["refusal"], "no")
+    XCTAssertEqual(messages[2]["name"], "visitor")
+    XCTAssertEqual(wire["reasoning"], ["summary":"concise"])
+  }
+
+  func testWebSearchAndOptionalDetails() throws {
+    var params = ChatParams(model: "model", messages: [])
+    params.tools = [.function(name: "lookup")]
+    params.webSearch = WebSearchOptions(maxUses: 2, allowedDomains: ["example.org"])
+    func encoded() throws -> JSONValue {
+      try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(ChatRequestBody(params: params, stream: true)))
+    }
+    let tools = try XCTUnwrap(try encoded()["tools"]?.arrayValue)
+    XCTAssertEqual(tools[0]["type"], "function")
+    XCTAssertEqual(tools[1], ["type":"web_search","parameters":["max_uses":2,"allowed_domains":["example.org"]]])
+    params.webSearch = nil
+    params.plugins = [WebSearchPlugin(maxUses: 1)]
+    XCTAssertEqual(try encoded()["plugins"], [["id":"web","max_uses":1]])
+    let old = try ChatCompletion(json: ["aipay":[:]])
+    XCTAssertNil(old.created)
+    XCTAssertNil(old.usage.cachedTokens)
+    XCTAssertNil(old.usage.reasoningTokens)
+    let reply = try ChatCompletion(json: [
+      "aipay":[:], "created":1788000000, "usage":[
+        "prompt_tokens_details":["cached_tokens":0,"cache_write_tokens":4],
+        "completion_tokens_details":["reasoning_tokens":1],"server_tool_use_details":["web_search_requests":2]
+      ], "choices":[["message":["annotations":[["type":"url_citation","url_citation":["url":"https://example.org/"]]]]]]
+    ])
+    XCTAssertEqual(reply.usage.created, 1788000000)
+    XCTAssertEqual(reply.usage.cachedTokens, 0)
+    XCTAssertEqual(reply.usage.cacheWriteTokens, 4)
+    XCTAssertEqual(reply.usage.reasoningTokens, 1)
+    XCTAssertEqual(reply.usage.webSearchRequests, 2)
+    XCTAssertEqual(reply.choices.first?.message.annotations?.first?.url, "https://example.org/")
+  }
+
   func testAudioIsRedactedAndResponseLimitIsAccurate() async throws {
     let input = TranscriptionAudio(data: "AQI=", format: "wav")
     var output = ""
@@ -80,16 +129,36 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(second.requestKeys, call.requestKeys)
   }
 
+  func testLargeImageAndTotalLimit() async throws {
+    for extra in ["", #",{"b64_json":"AA==","media_type":"image/png"}"#] {
+      let transport = MockTransport([
+        {
+          let data = String(repeating: "A", count: 16_777_216)
+          return jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"\#(data)","media_type":"image/webp"}\#(extra)],"aipay":\#(receiptJSON)}"#)
+        }
+      ])
+      do {
+        let result = try await makeClient(transport).images.generate(model: "i", prompt: "sky", n: 2)
+        XCTAssertTrue(extra.isEmpty)
+        XCTAssertEqual(result.data.first?.b64JSON.utf8.count, 16_777_216)
+      } catch {
+        XCTAssertFalse(extra.isEmpty)
+        XCTAssertNotNil(requestKeysOf(error)?.replayKey)
+      }
+      XCTAssertEqual(transport.requests.count, 1)
+    }
+  }
+
   func testVectorAndImage() async throws {
     let transport = MockTransport([
       { jsonResponse(200, #"{"model":"e","object":"list","data":[{"object":"embedding","index":0,"embedding":[0.25,-1]}],"aipay":\#(receiptJSON)}"#) },
       { jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"AQI=","media_type":"image/png"}],"usage":{"image_count":1},"aipay":\#(receiptJSON)}"#) },
     ])
     let client = makeClient(transport)
-    let vector = try await client.embeddings.create(model: "e", input: "abc", encodingFormat: "float")
+    let vector = try await client.embeddings.create(model: "e", input: "abc", encodingFormat: "float", inputType: "query")
     XCTAssertEqual(vector.data.first?.embedding, [0.25, -1])
     XCTAssertEqual(transport.requests.first?.url.path, "/v1/embeddings")
-    XCTAssertEqual(transport.requests.first?.json, ["model": "e", "input": "abc", "encoding_format": "float"])
+    XCTAssertEqual(transport.requests.first?.json, ["model": "e", "input": "abc", "encoding_format": "float", "input_type": "query"])
     XCTAssertNil(vector.requestKeys.replayKey)
     let image = try await client.images.generate(model: "i", prompt: "sky", n: 2, aspectRatio: "1:1", outputFormat: "png")
     XCTAssertEqual(image.data.first?.b64JSON, "AQI=")

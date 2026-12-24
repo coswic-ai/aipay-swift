@@ -136,6 +136,7 @@ final class ClientTests: XCTestCase {
           .text("What is in this picture?"),
           .imageURL("data:image/png;base64,AAAA", detail: "low"),
           .inputAudio(data: "UklGRg==", format: "wav"),
+          .videoURL("data:video/mp4;base64,AAAAEGZ0eXBpc29tAAAAAA=="),
           .file(fileData: "data:application/pdf;base64,JVBERi0=", filename: "a.pdf"),
         ])
       ])
@@ -149,6 +150,7 @@ final class ClientTests: XCTestCase {
         ["type": "text", "text": "What is in this picture?"],
         ["type": "image_url", "image_url": ["url": "data:image/png;base64,AAAA", "detail": "low"]],
         ["type": "input_audio", "input_audio": ["data": "UklGRg==", "format": "wav"]],
+        ["type": "video_url", "video_url": ["url": "data:video/mp4;base64,AAAAEGZ0eXBpc29tAAAAAA=="]],
         ["type": "file", "file": ["file_data": "data:application/pdf;base64,JVBERi0=", "filename": "a.pdf"]],
       ])
     XCTAssertEqual(body["modalities"], ["text", "audio"])
@@ -548,6 +550,101 @@ final class ClientTests: XCTestCase {
       if request.json?["max_tokens"]?.intValue == 7125 { return jsonResponse(200, completionJSON) }
       return errorResponse(422, "budget_exceeded", details: details)
     }
+  }
+
+  func testServerTokenQuoteCarriesOptionsWithoutCatalogRequest() async throws {
+    let transport = MockTransport { request, _ in
+      if request.json?["max_completion_tokens"]?.intValue == 37 {
+        return jsonResponse(200, completionJSON)
+      }
+      return errorResponse(422, "budget_exceeded",
+        details: #"{"max_affordable_uusd":"4500","max_affordable_output_tokens":37}"#)
+    }
+    var params = basicParams
+    params.maxCompletionTokens = 8000
+    params.provider = ProviderOptions(requireParameters: false)
+    params.verbosity = "low"
+    params.user = "unit"
+    params.metadata = ["sample": "one"]
+    params.store = false
+    params.promptCacheKey = "bucket"
+    params.sessionId = "session"
+    params.trace = ["example": true]
+    params.safetyIdentifier = "opaque"
+    params.prediction = PredictionOptions(text: "draft")
+    params.serviceTier = "default"
+    _ = try await makeClient(transport).chat.completions.create(params)
+    let chats = transport.requests(path: "/v1/chat/completions")
+    XCTAssertEqual(chats.count, 2)
+    XCTAssertTrue(transport.requests(path: "/v1/models").isEmpty)
+    let body = try XCTUnwrap(chats.last?.json)
+    XCTAssertEqual(body["max_completion_tokens"], 37)
+    XCTAssertNil(body["max_tokens"])
+    XCTAssertEqual(body["provider"]?["require_parameters"], false)
+    XCTAssertEqual(body["verbosity"], "low")
+    XCTAssertEqual(body["metadata"]?["sample"], "one")
+    XCTAssertEqual(body["store"], false)
+    XCTAssertEqual(body["user"], "unit")
+    XCTAssertEqual(body["prompt_cache_key"], "bucket")
+    XCTAssertEqual(body["session_id"], "session")
+    XCTAssertEqual(body["trace"]?["example"], true)
+    XCTAssertEqual(body["safety_identifier"], "opaque")
+    XCTAssertEqual(body["prediction"]?["content"], "draft")
+    XCTAssertEqual(body["service_tier"], "default")
+    XCTAssertNotEqual(chats.first?.header("Idempotency-Key"), chats.last?.header("Idempotency-Key"))
+  }
+
+  func testWholePromptPricesRequireServerQuote() async throws {
+    let prices = #""input_price_tiers":[{"after_prompt_tokens":32000,"reference_prices_per_million_uusd":{"in_tok":"2500000","out_tok":"15000000"},"retail_prices_per_million_uusd":{"in_tok":"2800000","out_tok":"16800000"}}],"prices_per_million_uusd""#
+    let catalog = modelsJSON.replacingOccurrences(of: #""prices_per_million_uusd""#, with: prices)
+    let transport = MockTransport { request, _ in
+      if request.url.path == "/v1/models" { return jsonResponse(200, catalog) }
+      return errorResponse(422, "budget_exceeded", details: #"{"max_affordable_uusd":"4500"}"#)
+    }
+    let client = makeClient(transport)
+    let rows = try await client.models.list()
+    let band = try XCTUnwrap(rows.first?.pricing.inputPriceTiers.first)
+    XCTAssertEqual(band.afterPromptTokens, 32000)
+    XCTAssertEqual(band.referencePricesPerMillionUUsd["out_tok"], "15000000")
+    XCTAssertEqual(band.retailPricesPerMillionUUsd["out_tok"], "16800000")
+    XCTAssertEqual(AIPayReceipt(json: ["price_tier_after_prompt_tokens": 32000]).priceTierAfterPromptTokens, 32000)
+    XCTAssertEqual(AIPayReceipt(json: ["price_tier_after_prompt_tokens": 0]).priceTierAfterPromptTokens, 0)
+    XCTAssertNil(AIPayReceipt(json: [:]).priceTierAfterPromptTokens)
+    var params = basicParams
+    params.maxTokens = 8000
+    let error = await thrownError { try await client.chat.completions.create(params) }
+    XCTAssertTrue(error is BudgetExceededError)
+    XCTAssertEqual(transport.requests(path: "/v1/chat/completions").count, 1)
+  }
+
+  func testFullInputReserveKeepsTheOriginalRequest() async {
+    for details in [
+      #"{"reason":"full_input_reserve","max_affordable_uusd":"4500"}"#,
+      #"{"reason":"full_input_reserve","max_affordable_uusd":"4500","max_affordable_output_tokens":37}"#,
+    ] {
+      let transport = budgetTransport(details: details)
+      let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+      XCTAssertEqual((error as? BudgetExceededError)?.reason, "full_input_reserve")
+      XCTAssertTrue(transport.requests(path: "/v1/models").isEmpty)
+      XCTAssertEqual(transport.requests(path: "/v1/chat/completions").count, 1)
+    }
+  }
+
+  func testOutOfRangeTokenQuoteStopsWithoutAnEstimate() async {
+    let transport = budgetTransport(details: #"{"max_affordable_output_tokens":5000000000,"max_affordable_uusd":"4500"}"#)
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+    XCTAssertTrue(error is BudgetExceededError)
+    XCTAssertNil((error as? BudgetExceededError)?.maxAffordableOutputTokens)
+    XCTAssertTrue(transport.requests(path: "/v1/models").isEmpty)
+    XCTAssertEqual(transport.requests(path: "/v1/chat/completions").count, 1)
+  }
+
+  func testZeroTokenQuoteStopsWithoutAnEstimate() async {
+    let transport = budgetTransport(details: #"{"max_affordable_output_tokens":0,"max_affordable_uusd":"4500"}"#)
+    let error = await thrownError { try await makeClient(transport).chat.completions.create(basicParams) }
+    XCTAssertEqual((error as? BudgetExceededError)?.maxAffordableOutputTokens, 0)
+    XCTAssertTrue(transport.requests(path: "/v1/models").isEmpty)
+    XCTAssertEqual(transport.requests(path: "/v1/chat/completions").count, 1)
   }
 
   func testBudgetExceededShrinksMaxTokensAndRetriesOnceWithNewKeys() async throws {

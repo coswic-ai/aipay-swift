@@ -3,6 +3,7 @@ import Foundation
 /// Who wrote a message.
 public enum ChatRole: String, Sendable, Codable, Equatable {
   case system
+  case developer
   case user
   case assistant
   case tool
@@ -38,8 +39,10 @@ public enum ChatContentPart: Sendable, Equatable {
   /// One inline audio clip: base64 without a `data:` prefix. Formats per the model's
   /// `aipay.audio_input.formats` (currently wav and mp3).
   case inputAudio(data: String, format: ChatOpenValue)
+  /// One inline MP4 data URL. Check the selected model's video_input before sending.
+  case videoURL(String)
   /// One inline PDF (`data:application/pdf;base64,...`), only on models that publish
-  /// `native_pdf_input`. One user file per request, no mixed media.
+  /// `native_pdf_input`. Check the model's maximum_files.
   case file(fileData: String, filename: String? = nil)
 }
 
@@ -48,6 +51,7 @@ extension ChatContentPart: Encodable {
     case type, text, url, detail, data, format, filename, ttl
     case cacheControl = "cache_control"
     case imageURL = "image_url"
+    case videoURL = "video_url"
     case inputAudio = "input_audio"
     case file
     case fileData = "file_data"
@@ -73,6 +77,10 @@ extension ChatContentPart: Encodable {
       var image = container.nestedContainer(keyedBy: Keys.self, forKey: .imageURL)
       try image.encode(url, forKey: .url)
       try image.encodeIfPresent(detail, forKey: .detail)
+    case .videoURL(let url):
+      try container.encode("video_url", forKey: .type)
+      var video = container.nestedContainer(keyedBy: Keys.self, forKey: .videoURL)
+      try video.encode(url, forKey: .url)
     case .inputAudio(let data, let format):
       try container.encode("input_audio", forKey: .type)
       var audio = container.nestedContainer(keyedBy: Keys.self, forKey: .inputAudio)
@@ -253,6 +261,8 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   }
 
   public var role: ChatRole
+  public var name: String?
+  public var refusal: String?
   /// nil leaves `content` out of the request.
   public var content: Content?
   public var toolCalls: [ChatToolCall]?
@@ -261,20 +271,28 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   /// Alias of `reasoning` in assistant history. Send only one of the two.
   public var reasoningContent: String?
   public var reasoningDetails: [ChatReasoningDetail]?
+  public var annotations: [ChatCitation]?
 
   public init(
     role: ChatRole, content: Content?, toolCalls: [ChatToolCall]? = nil, toolCallId: String? = nil,
-    reasoning: String? = nil, reasoningContent: String? = nil, reasoningDetails: [ChatReasoningDetail]? = nil
+    reasoning: String? = nil, reasoningContent: String? = nil, reasoningDetails: [ChatReasoningDetail]? = nil,
+    annotations: [ChatCitation]? = nil, name: String? = nil, refusal: String? = nil
   ) {
     self.role = role
+    self.name = name
+    self.refusal = refusal
     self.content = content
     self.toolCalls = toolCalls
     self.toolCallId = toolCallId
     self.reasoning = reasoning
     self.reasoningContent = reasoningContent
     self.reasoningDetails = reasoningDetails
+    self.annotations = annotations
   }
 
+  public static func developer(_ text: String, name: String? = nil) -> ChatMessage {
+    ChatMessage(role: .developer, content: .text(text), name: name)
+  }
   public static func system(_ text: String) -> ChatMessage { ChatMessage(role: .system, content: .text(text)) }
   public static func user(_ text: String) -> ChatMessage { ChatMessage(role: .user, content: .text(text)) }
   public static func user(_ parts: [ChatContentPart]) -> ChatMessage {
@@ -289,24 +307,28 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   }
 
   /// The assistant's reply as history for the next turn: its content (left out when it had none), tool
-  /// calls and reasoning, unchanged.
+  /// calls, citations, refusal and reasoning, unchanged.
   public static func assistant(replyingWith message: ChatResponseMessage) -> ChatMessage {
     ChatMessage(
       role: .assistant, content: message.content.map { .text($0) }, toolCalls: message.toolCalls,
-      reasoning: message.reasoning, reasoningDetails: message.reasoningDetails)
+      reasoning: message.reasoning, reasoningDetails: message.reasoningDetails,
+      annotations: message.annotations, refusal: message.refusal)
   }
 
   private enum Keys: String, CodingKey {
-    case role, content, reasoning
+    case role, content, reasoning, name, refusal
     case toolCalls = "tool_calls"
     case toolCallId = "tool_call_id"
     case reasoningContent = "reasoning_content"
     case reasoningDetails = "reasoning_details"
+    case annotations
   }
 
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: Keys.self)
     try container.encode(role, forKey: .role)
+    try container.encodeIfPresent(name, forKey: .name)
+    try container.encodeIfPresent(refusal, forKey: .refusal)
     switch content {
     case .text(let text)?: try container.encode(text, forKey: .content)
     case .parts(let parts)?: try container.encode(parts, forKey: .content)
@@ -318,6 +340,30 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     try container.encodeIfPresent(reasoning, forKey: .reasoning)
     try container.encodeIfPresent(reasoningContent, forKey: .reasoningContent)
     try container.encodeIfPresent(reasoningDetails, forKey: .reasoningDetails)
+    try container.encodeIfPresent(annotations?.map { citation -> JSONValue in
+      var fields: [String: JSONValue] = ["url": .string(citation.url)]
+      if let title = citation.title { fields["title"] = .string(title) }
+      if let content = citation.content { fields["content"] = .string(content) }
+      if let start = citation.startIndex { fields["start_index"] = .number(Double(start)) }
+      if let end = citation.endIndex { fields["end_index"] = .number(Double(end)) }
+      return .object(["type": .string("url_citation"), "url_citation": .object(fields)])
+    }, forKey: .annotations)
+  }
+}
+
+/// Set requireParameters to request an error for unsupported optional controls.
+public struct ProviderOptions: Sendable, Equatable, Encodable {
+  public var requireParameters: Bool?
+  public init(requireParameters: Bool? = nil) { self.requireParameters = requireParameters }
+  enum CodingKeys: String, CodingKey { case requireParameters = "require_parameters" }
+}
+
+public struct PredictionOptions: Sendable, Equatable, Encodable {
+  public let type = "content"
+  public let content: JSONValue
+  public init(text: String) { content = .string(text) }
+  public init(texts: [String]) {
+    content = .array(texts.map { .object(["type": .string("text"), "text": .string($0)]) })
   }
 }
 
@@ -329,7 +375,11 @@ public struct ReasoningOptions: Sendable, Equatable, Encodable {
   public var exclude: Bool?
   public var enabled: Bool?
 
-  public init(effort: String? = nil, maxTokens: Int? = nil, exclude: Bool? = nil, enabled: Bool? = nil) {
+  public var summary: String?
+
+  public init(effort: String? = nil, maxTokens: Int? = nil, exclude: Bool? = nil, enabled: Bool? = nil,
+              summary: String? = nil) {
+    self.summary = summary
     self.effort = effort
     self.maxTokens = maxTokens
     self.exclude = exclude
@@ -337,7 +387,7 @@ public struct ReasoningOptions: Sendable, Equatable, Encodable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case effort, exclude, enabled
+    case effort, exclude, enabled, summary
     case maxTokens = "max_tokens"
   }
 }
@@ -355,10 +405,9 @@ public struct UsageOptions: Sendable, Equatable, Encodable {
 
 /// A chat request: the OpenAI-compatible fields AI Pay accepts.
 ///
-/// Every field you set is sent verbatim and the server validates it; nothing you did not set is sent.
-/// Sampling parameters, `tools`, `responseFormat`, `logprobs` and `modalities` are each admitted only
-/// on models that support them (400 `model_parameter_unsupported` / `modality_unsupported` otherwise,
-/// before any hold). Pick models from `models.list()` (`aipay.capabilities`) rather than hard-coding.
+/// The SDK forwards the fields you set. Unsupported optional controls appear in
+/// `ignoredParameters` on the receipt. Set `provider.requireParameters` to require support.
+/// Tools, response formats and modalities still require support. Check `models.list()`.
 public struct ChatParams: Sendable, Equatable {
   /// The exact id from `models.list()` (the SDK sends it unchanged).
   public var model: String
@@ -388,6 +437,21 @@ public struct ChatParams: Sendable, Equatable {
   public var structuredOutputs: Bool?
   /// Function calling; needs a model that declares `tools` (see `aipay.capabilities`).
   public var tools: [ChatTool]?
+  /// Adds one server tool after any functions. Check capabilities.webSearchMaxUses first.
+  public var webSearch: WebSearchOptions?
+  /// Legacy plugin. Use only one search form.
+  public var plugins: [WebSearchPlugin]?
+  public var verbosity: String?
+  public var provider: ProviderOptions?
+  public var metadata: [String: String]?
+  public var user: String?
+  public var store: Bool?
+  public var promptCacheKey: String?
+  public var sessionId: String?
+  public var trace: [String: JSONValue]?
+  public var safetyIdentifier: String?
+  public var prediction: PredictionOptions?
+  public var serviceTier: String?
   public var toolChoice: ChatToolChoice?
   public var parallelToolCalls: Bool?
   /// Token log probabilities (`topLogprobs` 0–20 needs `logprobs: true`).
@@ -427,18 +491,93 @@ extension ChatParams: CustomStringConvertible, CustomDebugStringConvertible, Cus
   }
 }
 
+/// Native web search. Set either allowedDomains or excludedDomains. Defaults to one use.
+public struct WebSearchOptions: Sendable, Equatable, Encodable {
+  public var engine: String?
+  public var mode: String?
+  public var maxUses: Int?
+  public var maxResults: Int?
+  public var maxTotalResults: Int?
+  public var allowedDomains: [String]?
+  public var excludedDomains: [String]?
+
+  public init(engine: String? = nil, mode: String? = nil, maxUses: Int? = nil, maxResults: Int? = nil,
+              maxTotalResults: Int? = nil, allowedDomains: [String]? = nil, excludedDomains: [String]? = nil) {
+    self.engine = engine
+    self.mode = mode
+    self.maxUses = maxUses
+    self.maxResults = maxResults
+    self.maxTotalResults = maxTotalResults
+    self.allowedDomains = allowedDomains
+    self.excludedDomains = excludedDomains
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case engine, mode
+    case maxUses = "max_uses"
+    case maxResults = "max_results"
+    case maxTotalResults = "max_total_results"
+    case allowedDomains = "allowed_domains"
+    case excludedDomains = "excluded_domains"
+  }
+}
+
+private struct WebSearchTool: Encodable {
+  let type = "web_search"
+  let parameters: WebSearchOptions
+}
+
+public struct WebSearchPlugin: Sendable, Equatable, Encodable {
+  public let id = "web"
+  public var engine: String?
+  public var mode: String?
+  public var maxUses: Int?
+  public var maxResults: Int?
+  public var includeDomains: [String]?
+  public var excludeDomains: [String]?
+
+  public init(engine: String? = nil, mode: String? = nil, maxUses: Int? = nil, maxResults: Int? = nil,
+              includeDomains: [String]? = nil, excludeDomains: [String]? = nil) {
+    self.engine = engine
+    self.mode = mode
+    self.maxUses = maxUses
+    self.maxResults = maxResults
+    self.includeDomains = includeDomains
+    self.excludeDomains = excludeDomains
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case id, engine, mode
+    case maxUses = "max_uses"
+    case maxResults = "max_results"
+    case includeDomains = "include_domains"
+    case excludeDomains = "exclude_domains"
+  }
+}
+
 /// The JSON body of POST /v1/chat/completions.
 struct ChatRequestBody: Encodable {
   let params: ChatParams
   let stream: Bool
 
   private enum Keys: String, CodingKey {
-    case model, messages, temperature, seed, stop, tools, logprobs, modalities, audio, stream
+    case model, messages, temperature, seed, stop, tools, plugins, logprobs, modalities, audio, stream
     case maxTokens = "max_tokens"
     case maxCompletionTokens = "max_completion_tokens"
     case n, usage, reasoning
     case streamOptions = "stream_options"
     case reasoningEffort = "reasoning_effort"
+    case verbosity
+    case provider
+    case metadata
+    case user
+    case store
+    case promptCacheKey = "prompt_cache_key"
+    case sessionId = "session_id"
+    case trace
+    case safetyIdentifier = "safety_identifier"
+    case prediction
+    case serviceTier = "service_tier"
     case includeReasoning = "include_reasoning"
     case topP = "top_p"
     case topK = "top_k"
@@ -480,7 +619,23 @@ struct ChatRequestBody: Encodable {
     try c.encodeIfPresent(params.logitBias, forKey: .logitBias)
     try c.encodeIfPresent(params.responseFormat, forKey: .responseFormat)
     try c.encodeIfPresent(params.structuredOutputs, forKey: .structuredOutputs)
-    try c.encodeIfPresent(params.tools, forKey: .tools)
+    if params.tools != nil || params.webSearch != nil {
+      var tools = c.nestedUnkeyedContainer(forKey: .tools)
+      for tool in params.tools ?? [] { try tools.encode(tool) }
+      if let search = params.webSearch { try tools.encode(WebSearchTool(parameters: search)) }
+    }
+    try c.encodeIfPresent(params.plugins, forKey: .plugins)
+    try c.encodeIfPresent(params.verbosity, forKey: .verbosity)
+    try c.encodeIfPresent(params.provider, forKey: .provider)
+    try c.encodeIfPresent(params.metadata, forKey: .metadata)
+    try c.encodeIfPresent(params.user, forKey: .user)
+    try c.encodeIfPresent(params.store, forKey: .store)
+    try c.encodeIfPresent(params.promptCacheKey, forKey: .promptCacheKey)
+    try c.encodeIfPresent(params.sessionId, forKey: .sessionId)
+    try c.encodeIfPresent(params.trace, forKey: .trace)
+    try c.encodeIfPresent(params.safetyIdentifier, forKey: .safetyIdentifier)
+    try c.encodeIfPresent(params.prediction, forKey: .prediction)
+    try c.encodeIfPresent(params.serviceTier, forKey: .serviceTier)
     try c.encodeIfPresent(params.toolChoice, forKey: .toolChoice)
     try c.encodeIfPresent(params.parallelToolCalls, forKey: .parallelToolCalls)
     try c.encodeIfPresent(params.logprobs, forKey: .logprobs)

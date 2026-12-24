@@ -148,7 +148,7 @@ public struct ChatStream: AsyncSequence, Sendable {
         // The receipt frame: settlement is committed, the outcome is known.
         sawReceipt = true
         let finishReason = json["choices"]?.arrayValue?.first?["finish_reason"]?.stringValue
-        events.append(.receipt(usage: ChatUsage(json: usage), aipay: AIPayReceipt(json: aipay), finishReason: finishReason))
+        events.append(.receipt(usage: ChatUsage(json: usage, created: json["created"]?.intValue), aipay: AIPayReceipt(json: aipay), finishReason: finishReason))
         return
       }
       let chunk = ChatChunk(json: json)
@@ -160,6 +160,7 @@ public struct ChatStream: AsyncSequence, Sendable {
         events.append(.reasoning(reasoning, details: details, chunk: chunk))
       }
       if let audio = delta.audio { events.append(.audio(audio, chunk: chunk)) }
+      if let links = delta.annotations, !links.isEmpty { events.append(.annotations(links, chunk: chunk)) }
       if let toolCalls = delta.toolCalls, !toolCalls.isEmpty { events.append(.toolCalls(toolCalls, chunk: chunk)) }
       if let refusal = delta.refusal, !refusal.isEmpty { events.append(.refusal(refusal, chunk: chunk)) }
       if let content = delta.content, !content.isEmpty { events.append(.delta(content, chunk: chunk)) }

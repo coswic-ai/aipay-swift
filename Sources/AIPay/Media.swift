@@ -51,12 +51,14 @@ extension AIPayClient {
     /// One string and one float vector. Needs the ai.embeddings.create and wallet.charge scopes.
     public func create(
       model: String, input: String, encodingFormat: String? = nil, idempotencyKey: String? = nil,
-      replayKey: String? = nil
+      replayKey: String? = nil, inputType: String? = nil
     ) async throws -> EmbeddingResult {
-      guard !input.isEmpty, input.utf8.count <= 32_768, encodingFormat == nil || encodingFormat == "float"
+      guard !input.isEmpty, input.utf8.count <= 32_768, encodingFormat == nil || encodingFormat == "float",
+        inputType == nil || inputType == "document" || inputType == "query"
       else { throw MediaError.invalidInput }
       var payload: [String: JSONValue] = ["model": .string(model), "input": .string(input)]
       payload["encoding_format"] = encodingFormat.map(JSONValue.string)
+      payload["input_type"] = inputType.map(JSONValue.string)
       return try await core.postMedia(
         "/v1/embeddings", payload: payload, idempotencyKey: idempotencyKey, replayKey: replayKey, limit: 1_048_576
       ) { json, receipt, keys in
@@ -102,11 +104,15 @@ extension AIPayClient {
         guard let items = json["data"]?.arrayValue, items.count <= (n ?? 1),
           items.isEmpty ? receipt.replayed == true : (json["created"]?.intValue ?? -1) >= 0
         else { throw MediaError.invalidResponse }
+        var decodedBytes = 0
         let data = try items.map { item in
-          guard let bytes = item["b64_json"]?.stringValue, validBase64(bytes, maximum: 5_592_408),
+          guard let bytes = item["b64_json"]?.stringValue, validBase64(bytes, maximum: 16_777_216),
             let type = item["media_type"]?.stringValue,
             ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].contains(type)
           else { throw MediaError.invalidResponse }
+          let padding = bytes.hasSuffix("==") ? 2 : (bytes.hasSuffix("=") ? 1 : 0)
+          decodedBytes += bytes.utf8.count / 4 * 3 - padding
+          guard decodedBytes <= 12_582_912 else { throw MediaError.invalidResponse }
           return GeneratedImage(b64JSON: bytes, mediaType: type)
         }
         if let usage = json["usage"] {

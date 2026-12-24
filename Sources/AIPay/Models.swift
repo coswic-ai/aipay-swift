@@ -24,11 +24,15 @@ public struct ModelCapabilities: Sendable, Equatable {
     public let topLogprobs: Bool
   }
 
-  /// `text`, `image`, `audio`, `file`.
+  /// `text`, `image`, `audio`, `file`, `video`.
   public let inputs: [String]
   /// `text`, `audio`.
   public let outputs: [String]
   public let parameters: Parameters
+  public var verbosity: Bool? { raw["verbosity"]?.boolValue }
+  public var webSearchMaxUses: Int? { raw["web_search"]?["max_uses_limit"]?.intValue }
+  public var webSearchPriceUSD: String? { raw["web_search"]?["per_search_retail_usd"]?.stringValue }
+  public var samplingParameters: [String] { raw["sampling_parameters"]?.stringArray ?? [] }
   public var cacheControlTTLs: [String] { raw["prompt_cache"]?["cache_control_ttls"]?.stringArray ?? [] }
   /// A missing catalog fact is unknown. Only offer an off switch if canDisableReasoning is true.
   public var reasoningMandatory: Bool? { raw["reasoning"]?["mandatory"]?.boolValue }
@@ -61,10 +65,28 @@ public struct ModelCapabilities: Sendable, Equatable {
 /// capabilities you need. A field the server did not send is nil; `raw` keeps the whole row, including
 /// the media blocks (`native_pdf_input`, `audio_input`, `image_input`, `embedding`, `image_generation`).
 public struct ModelInfo: Sendable, Equatable, Identifiable {
+  /// The table applies to the whole request only when total prompt tokens exceed its threshold.
+  public struct InputPriceTier: Sendable, Equatable {
+    public let afterPromptTokens: Int
+    public let referencePricesPerMillionUUsd: [String: String]
+    public let retailPricesPerMillionUUsd: [String: String]
+
+    fileprivate init?(json: JSONValue) {
+      guard let threshold = json["after_prompt_tokens"]?.intValue, threshold > 0,
+        let reference = json["reference_prices_per_million_uusd"]?.stringMap,
+        let retail = json["retail_prices_per_million_uusd"]?.stringMap else { return nil }
+      afterPromptTokens = threshold
+      referencePricesPerMillionUUsd = reference
+      retailPricesPerMillionUUsd = retail
+    }
+  }
+
   public struct Pricing: Sendable, Equatable {
     /// The retail unit prices users pay, per million units, in µUSD (`in_tok`, `out_tok`, …). Final:
     /// never multiply any further ratio onto them.
     public let pricesPerMillionUUsd: [String: String]
+    /// Additional rates, ordered by increasing threshold. Empty for flat prices.
+    public let inputPriceTiers: [InputPriceTier]
     public let pricingPolicy: String?
     public let markupBps: Int?
     /// Expiry of this price edition: never cache prices longer than this.
@@ -87,6 +109,7 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
   public let hardMaxOutputTokens: Int?
   /// Operation-specific input bound (not a universal text-length formula); absent on older servers.
   public let inputTokenCap: Int?
+  public let textContextTokens: Int?
   public let inputModalities: [String]?
   public let outputModalities: [String]?
   /// Precision of the upstream endpoints this model's route can reach (`fp8`, `bf16`, `unknown`, …).
@@ -117,6 +140,7 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
     capabilities = ModelCapabilities(json: a["capabilities"])
     pricing = Pricing(
       pricesPerMillionUUsd: a["prices_per_million_uusd"]?.stringMap ?? [:],
+      inputPriceTiers: a["input_price_tiers"]?.arrayValue?.compactMap(InputPriceTier.init(json:)) ?? [],
       pricingPolicy: a["pricing_policy"]?.stringValue,
       markupBps: a["markup_bps"]?.intValue,
       validUntil: a["valid_until"]?.stringValue,
@@ -126,6 +150,7 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
     defaultMaxOutputTokens = a["default_max_output_tokens"]?.intValue
     hardMaxOutputTokens = a["hard_max_output_tokens"]?.intValue
     inputTokenCap = a["input_token_cap"]?.intValue
+    textContextTokens = a["text_context_tokens"]?.intValue
     inputModalities = a["input_modalities"]?.stringArray
     outputModalities = a["output_modalities"]?.stringArray
     upstreamQuantization = a["upstream_quantization"]?.stringArray

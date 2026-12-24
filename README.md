@@ -16,7 +16,7 @@ The examples use placeholder hosts (`https://api.aipay.example`, `https://auth.a
 Swift Package Manager, in Xcode (File → Add Package Dependencies) or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.2.0"),
+.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.4.0"),
 // target dependency:
 .product(name: "AIPay", package: "aipay-swift"),
 ```
@@ -110,11 +110,15 @@ for try await event in stream {
 
 ### Reasoning and media requests (0.2.0)
 
+For models with `aipay.image_generation.maximum_image_bytes` above 4 MiB, confirm that version 0.3.0 or later is available and installed before calling `images.generate`. A single image can use the entire 12 MiB decoded limit. A shorter response bills only delivered images. Save both request keys before retrying a lost response.
+
+If an older SDK fails to display a generated image because it exceeds 4 MiB, AI Pay has already charged for and saved the image. Upgrade and resend the same request with the original Idempotency-Key and Replay-Key to retrieve it without another charge.
+
 Use your signed-in `client` and run only the call you need after confirming the cost.
 
 Choose exact IDs from `GET /v1/models` with `aipay.availability.status` set to `available`. In order the examples need chat (`operation` is `chat` or absent), `audio_transcription`, `embeddings` and `image_generation`. Disable the action if no matching model is available. Chat, transcription and images require `ai.chat.create wallet.charge`. Embeddings require separate consent for `ai.embeddings.create wallet.charge`.
 
-Read `aipay.capabilities.reasoning` first. Use `low` only if it appears in `supported_efforts`. You can also set the effort with `reasoning_effort`. When `mandatory: true` you cannot turn reasoning off. A missing or `null` value means unknown. Only show the off switch if `can_disable: true` and send just `reasoning: {enabled: false}` to disable it. `include_reasoning: false` or `reasoning.exclude: true` hides the reasoning. Reasoning tokens can still cost money. Choose a cache lifetime from `aipay.capabilities.prompt_cache.cache_control_ttls`. Omitting the lifetime requires `5m`. TypeScript and Python take `cache_control` on a content part. Swift uses `.cached(.text("Hello"), ttl: "5m")` and Kotlin uses `ChatContentPart.Cached(ChatContentPart.Text("Hello"), "5m")`.
+Read `aipay.capabilities.reasoning` first. The `supported_efforts` list shows native levels. On a reasoning model, another positive level can be mapped to a supported setting. You can also set the effort with `reasoning_effort`. When `mandatory: true` you cannot turn reasoning off. A missing or `null` value means unknown. Only show the off switch if `can_disable: true` and send just `reasoning: {enabled: false}` to disable it. `include_reasoning: false` or `reasoning.exclude: true` hides the reasoning. Reasoning tokens can still cost money. Choose a cache lifetime from `aipay.capabilities.prompt_cache.cache_control_ttls`. Omitting the lifetime requires `5m`. TypeScript and Python take `cache_control` on a content part. Swift uses `.cached(.text("Hello"), ttl: "5m")` and Kotlin uses `ChatContentPart.Cached(ChatContentPart.Text("Hello"), "5m")`.
 
 `max_completion_tokens` is an alias for `max_tokens`. If you send both, give them the same value.
 Chat accepts `n` of 1 only. `usage` and `stream_options` are compatibility options and cannot suppress a receipt.
@@ -141,7 +145,8 @@ Media calls send one POST. On a 401 they return the error without automatically 
 - The `Replay-Key` is opt-in: `AIPayClient.Options(autoReplayKey: true)` generates one per request, so a resend within 15 minutes returns the original content instead of the receipt alone.
 - Automatic chat retries, with the same keys and exponential backoff that honors `Retry-After` (`maxRetries`, default 2): `ProviderError` with `retryable == true`, `RateLimitedError` (429) and requests that got no response. Never retried automatically: unknown outcomes (`outcomeUnknown`), error frames inside a stream, failures while reading a response body, price refusals (`pricing_stale`, `model_price_unavailable`) and cancellation.
 - On a chat 401 the session renews the token once and the same request is sent again with the same keys (never with the token of a later sign-in). A 401 that reaches your code means the token could not be renewed: `ConnectError.signInRequired` means sign in again. An `AIPayApiError` with status 401 or another `ConnectError` keeps the session, so try again later: the API could not check the token for a moment, or there is no refresh token (the access token then serves until it expires). The exception: tokens with neither a refresh token nor a known expiry end the session at that 401 (`isSignedIn` turns false and the next call throws `.signInRequired`).
-- Chat 422 `budget_exceeded`: `maxTokens` is shrunk from `max_affordable_uusd` and the request is sent once more with new keys (nothing ran on a 422). Turn it off with `shrinkOnBudgetExceeded: false`.
+- On `full_input_reserve` the SDK returns the original error immediately. Wait for pending calls to complete, reduce the input or raise the limit.
+- If another chat request exceeds the spending limit, the SDK reads `maxAffordableOutputTokens` from the 422 error. A positive quote can trigger one smaller request with fresh keys. A zero quote stops the retry. With older servers that omit the token quote, the SDK uses the output price and the affordable amount.
 
 ## 5. Errors
 
@@ -164,7 +169,128 @@ Every network call goes through `AIPayHTTPTransport`; pass your own to `AIPayCli
 
 ## Not included yet
 
-Live audio, webhooks, web search.
+Live audio and webhooks.
+
+### Contextual embedding queries
+
+Check `aipay.embedding.maximum_input_bytes` and `aipay.embedding.input_types` in the model list.
+Use the same model and vector dimensions for indexing and searching. Send one string. When the model
+lists `query`, use `document` for indexing (the default) and `query` for searches. Omit the option on
+other models. Some models automatically truncate long strings. Split long documents to preserve all
+the text. Shorten a rejected input and use a new request key after changing it.
+
+```swift
+let vector = try await client.embeddings.create(model: model, input: "May weather", inputType: "query")
+```
+
+### Upload retries
+
+Keep the original request keys and exactly the same content. For 429, wait for Retry-After. For 409 in_flight, wait until the first upload is no longer running before checking the same keys. A new key can start a second paid call. Do not automatically retry an unknown outcome.
+
+
+### Ask about an MP4
+
+Use a chat model with video in aipay.capabilities.inputs and aipay.video_input in the live
+catalog. Use its ID and the MP4 bytes encoded as standard base64. Send at most one
+5 MiB clip in an 8 MiB JSON request. When meter is prompt_tokens, the preauthorization
+uses text, PDF page count and decoded text, and clip duration to estimate the input, up
+to `max_input_tokens_reserved`. The output hold is added separately. AI Pay uses the larger of the page estimate and the decoded text size for a PDF. It first reserves twice the measured tokens per page or second. If the balance or spending limit is too low, it tries the measured token count once unless a full hold is required. The text allowance stays in place. A missing page count or duration requires the full input allowance.
+Check aipay.capabilities.sampling_parameters for each model before setting seed or another sampling field. A new route may accept attachments and drop a sampling field. Omit fields that are missing from the list.
+Dedicated models use
+`input_tokens_reserved`. The charge for measured usage cannot exceed the hold. A full hold can apply if the gaps between the full and estimated holds on your
+pending, unresolved or input-capped requests in the last 24 hours are nonzero and
+would exceed US$10 with this request. It also applies if three distinct users on
+this route reached the charge cap for extra input of that kind in 24 hours. Extra
+output alone does not affect later holds.
+For PDFs check native_pdf_input.maximum_files. For WAV or MP3 check audio_input.
+
+```swift
+var videoParams = ChatParams(model: videoID, messages: [
+  .user([.text("What happens first?"), .videoURL("data:video/mp4;base64," + mp4Base64)])
+])
+videoParams.maxTokens = 128
+let clip = try await client.chat.completions.create(videoParams)
+```
+
+## Native web search and usage details (0.3.0)
+
+Select an available model with `aipay.capabilities.web_search` in `GET /v1/models`.
+Read `per_search_retail_usd` for the price of each search. Enable only on request.
+The existing chat grant works. The default is one use, up to `max_uses_limit`.
+The model can skip searching. Results count as input. The hold includes the
+search budget and each round of input and output. Actual charges cannot exceed it.
+
+```swift
+var params = ChatParams(model: searchID, messages: [
+  .user("Find the latest Python release. Cite python.org.")
+], maxTokens: 512)
+params.webSearch = WebSearchOptions(maxUses: 1)
+let result = try await client.chat.completions.create(params)
+let sources = result.choices.first?.message.annotations ?? []
+let hits = result.usage.cachedTokens
+```
+
+Read URL citations from the assistant message or an `annotations` stream event.
+To reuse streamed citations, append the entries from each `ChatStreamEvent.annotations` event to `annotations` in arrival order without changes. You can also omit them.
+Treat URLs and text as untrusted. Update exhaustive stream switches for the new event.
+The legacy web plugin and `:online` suffix are alternatives to the search tool.
+Check the receipt for actual charges. The response and final stream receipt can
+include `created` (Unix seconds), `usage.prompt_tokens_details.cached_tokens`,
+`usage.prompt_tokens_details.cache_write_tokens`, `usage.completion_tokens_details.reasoning_tokens`
+and `usage.server_tool_use_details.web_search_requests`. Missing readings are unknown.
+Older responses and replays may omit them. Never add the details to totals again.
+Use `usage.created` on receipt events and `usage.cachedTokens`, `usage.cacheWriteTokens`, `usage.reasoningTokens` and `usage.webSearchRequests` on both paths.
+
+## Optional controls and long text
+
+Set `verbosity` to `low`, `medium` or `high` when the model lists `aipay.capabilities.verbosity` as true.
+Use `params.provider = ProviderOptions(requireParameters: true)` to require supported options.
+Otherwise check `ignoredParameters` on the receipt, including the final stream receipt and replay.
+Compatibility fields such as `metadata`, `store`, `user`, `sessionId`,
+`trace` and `prediction` do not reach the model. Do not send secrets in those fields.
+
+For plain text, read `textContextTokens` from the model listing when present.
+Leave room for tools and the answer. Use streaming for long prompts. A prompt rejected before execution with
+`context_length_exceeded` releases the hold. Shorten the prompt and use fresh request keys.
+When you leave the output limit unset, the gateway may reduce it to fit the budget.
+Look for `appliedMaxOutputTokens` on the receipt.
+
+## Continue a conversation
+
+Use `developer` for app instructions. Give speakers a `name` on any role except `tool`.
+Let `answer` be the previous assistant message for “Name a season.” On the next turn,
+reusing that message also sends its `refusal` if present. The example requests a concise summary.
+
+```swift
+var params = ChatParams(model: model, messages: [
+  .developer("Answer briefly.", name: "Guide"),
+  .user("Name a season."),
+  .assistant(replyingWith: answer),
+  ChatMessage(role: .user, content: .text("Another?"), name: "Bo")
+])
+params.reasoning = .init(summary: "concise")
+let next = try await client.chat.completions.create(params)
+```
+
+A name and a refusal count toward input. You may omit prior `annotations` or
+send them back unchanged. They stay out of the prompt and cost nothing. The receipt
+lists `messages.annotations` for unrecognized entries. Keep citation history within
+512 KiB per request. Use the original array when retrying with the same keys.
+
+`reasoning.summary` accepts `auto`, `concise` or `detailed`. The model can omit the
+summary. Unsupported requests follow the optional control rules above. A summary alone keeps the usual default effort.
+
+## Prompt length pricing
+
+Check `model.pricing.inputPriceTiers` in the model list. Use the last tier for which the total
+prompt token count **exceeds** `tier.afterPromptTokens`. Equality keeps the previous
+rates. Cache reads and writes already count toward the total. If no tier
+applies, use the base prices. Otherwise `tier.retailPricesPerMillionUUsd` applies to the full
+request, including output. Prices are strings in micro-USD per million units.
+
+The hold uses an estimate. Check `receipt.priceTierAfterPromptTokens` for the threshold used at settlement.
+Zero means base rates on a tiered model. A flat-price receipt omits the field.
+A tiered request needs a server token quote for an automatic smaller retry.
 
 ## License
 

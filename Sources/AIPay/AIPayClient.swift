@@ -42,7 +42,7 @@ struct AIPayEnvironment: Sendable {
 ///   while reading a response body are never retried automatically.
 /// - A chat 401 makes the token provider renew the token once and the same request is sent again (same
 ///   keys): nothing ran on a 401.
-/// - Chat 422 `budget_exceeded`: by default `maxTokens` is shrunk from `max_affordable_uusd` and the request
+/// - Chat 422 `budget_exceeded`: by default `maxTokens` is shrunk to the server-priced output ceiling and the request
 ///   is sent once more with new keys (a 422 ran nothing and took no key; the payload changed).
 ///
 /// Media calls send one POST. A 401 is returned to the caller without automatic renewal or retry.
@@ -56,7 +56,7 @@ public final class AIPayClient: Sendable {
     /// still returns the receipt. Off by default because every Replay-Key costs the server a
     /// deliberately slow key derivation.
     public var autoReplayKey: Bool
-    /// On 422, shrink `maxTokens` from `max_affordable_uusd` and retry once with new keys (default true).
+    /// On 422, shrink `maxTokens` to the server-priced output ceiling and retry once with new keys (default true).
     public var shrinkOnBudgetExceeded: Bool
 
     public init(maxRetries: Int = 2, autoReplayKey: Bool = false, shrinkOnBudgetExceeded: Bool = true) {
@@ -293,14 +293,14 @@ final class ClientCore: Sendable {
         try await backoff(attempt: maxRetries - retriesLeft, base: rateLimitBackoffMilliseconds, minimum: retryAfter, otherwise: error)
         continue
       }
-      if let budget = error as? BudgetExceededError, options.shrinkOnBudgetExceeded, !shrunk,
-        let maxAffordable = budget.maxAffordableUUsd, maxAffordable > 0,
-        let outPerMillion = await outputPricePerMillion(model: params.model),
-        // Affordable output tokens, keeping 5% for the input cost (the SDK cannot price the prompt).
-        let affordable = mulDiv(maxAffordable, 95 * 1_000_000, outPerMillion, times: 100)
+      if let budget = error as? BudgetExceededError, budget.reason != "full_input_reserve",
+        options.shrinkOnBudgetExceeded, !shrunk,
+        let affordable = await affordableOutput(budget, model: params.model)
       {
         var current = requestParams.maxTokens ?? requestParams.maxCompletionTokens
-        if current == nil { current = await defaultMaxTokens(model: params.model) }
+        if current == nil && budget.details["max_affordable_output_tokens"] == nil {
+          current = await defaultMaxTokens(model: params.model)
+        }
         if affordable >= 1, affordable > Int64(params.reasoning?.maxTokens ?? 0),
           current == nil || affordable < Int64(current!), !Task.isCancelled {
           if params.maxCompletionTokens == nil || params.maxTokens != nil {
@@ -368,10 +368,21 @@ final class ClientCore: Sendable {
     return models
   }
 
+  private func affordableOutput(_ budget: BudgetExceededError, model: String) async -> Int64? {
+    if budget.details["max_affordable_output_tokens"] != nil {
+      return budget.maxAffordableOutputTokens.map { Int64($0) }
+    }
+    // Legacy gateways do not include a prompt-aware quote.
+    guard let currency = budget.maxAffordableUUsd, currency > 0,
+      let price = await outputPricePerMillion(model: model) else { return nil }
+    return mulDiv(currency, 95 * 1_000_000, price, times: 100)
+  }
+
   /// The retail price per million output tokens in µUSD, or nil (no automatic shrinking) when it is
   /// unknown or the pricing policy is one this SDK does not know.
   private func outputPricePerMillion(model: String) async -> Int64? {
     guard let models = try? await listModels(), let row = models.first(where: { $0.id == model }),
+      row.raw["aipay"]?["input_price_tiers"] == nil,
       let text = row.pricing.pricesPerMillionUUsd["out_tok"], isDigits(text), let price = Int64(text), price > 0
     else { return nil }
     switch row.pricing.pricingPolicy {
