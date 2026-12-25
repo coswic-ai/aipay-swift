@@ -1,0 +1,319 @@
+import Foundation
+
+/// One stateless Responses request. Use a string or an array of input items.
+/// Pass the conversation again on each turn. The service accepts only store=false,
+/// background=false and no previous response identifier.
+public struct ResponsesParams: Sendable {
+  public var model: String
+  public var input: JSONValue
+  public var instructions: String?
+  public var maxOutputTokens: Int?
+  public var store: Bool?
+  public var background: Bool?
+  public var previousResponseId: JSONValue?
+  public var temperature: Double?
+  public var topP: Double?
+  public var topK: Int?
+  public var stop: JSONValue?
+  public var frequencyPenalty: Double?
+  public var presencePenalty: Double?
+  public var provider: ProviderPrivacy?
+  public var serviceTier: String?
+  public var metadata: JSONValue?
+  public var reasoning: JSONValue?
+  public var text: JSONValue?
+  public var tools: [JSONValue]?
+  public var toolChoice: JSONValue?
+  public var parallelToolCalls: Bool?
+  public var truncation: String?
+  public var include: [String]?
+  public var topLogprobs: Int?
+  public var modalities: [String]?
+  public var maxToolCalls: Int?
+  public var cacheControl: JSONValue?
+  public var user: String?
+  public var promptCacheKey: String?
+  public var promptCacheRetention: String?
+  public var promptCacheOptions: JSONValue?
+  public var safetyIdentifier: String?
+  public var sessionId: String?
+  public var trace: JSONValue?
+  public var streamOptions: JSONValue?
+  public var accessPrograms: JSONValue?
+  public var contextManagement: JSONValue?
+  public var conversation: JSONValue?
+  public var debug: JSONValue?
+  public var deferredTools: JSONValue?
+  public var imageConfig: JSONValue?
+  public var models: JSONValue?
+  public var plugins: JSONValue?
+  public var prompt: JSONValue?
+  public var route: JSONValue?
+  public var stopServerToolsWhen: JSONValue?
+  public var idempotencyKey: String?
+  public var replayKey: String?
+
+  public init(model: String, input: JSONValue, maxOutputTokens: Int? = nil) {
+    self.model = model
+    self.input = input
+    self.maxOutputTokens = maxOutputTokens
+  }
+
+  func body(stream: Bool) throws -> Data {
+    var body: [String: JSONValue] = [
+      "model": .string(model), "input": input, "stream": .bool(stream),
+    ]
+    body["instructions"] = instructions.map(JSONValue.string)
+    body["max_output_tokens"] = maxOutputTokens.map { .number(Double($0)) }
+    body["store"] = store.map(JSONValue.bool)
+    body["background"] = background.map(JSONValue.bool)
+    body["previous_response_id"] = previousResponseId
+    body["temperature"] = temperature.map(JSONValue.number)
+    body["top_p"] = topP.map(JSONValue.number)
+    body["top_k"] = topK.map { .number(Double($0)) }
+    body["stop"] = stop
+    body["frequency_penalty"] = frequencyPenalty.map(JSONValue.number)
+    body["presence_penalty"] = presencePenalty.map(JSONValue.number)
+    body["provider"] = provider?.json
+    body["service_tier"] = serviceTier.map(JSONValue.string)
+    body["metadata"] = metadata
+    body["reasoning"] = reasoning
+    body["text"] = text
+    body["tools"] = tools.map(JSONValue.array)
+    body["tool_choice"] = toolChoice
+    body["parallel_tool_calls"] = parallelToolCalls.map(JSONValue.bool)
+    body["truncation"] = truncation.map(JSONValue.string)
+    body["include"] = include.map { .array($0.map(JSONValue.string)) }
+    body["top_logprobs"] = topLogprobs.map { .number(Double($0)) }
+    body["modalities"] = modalities.map { .array($0.map(JSONValue.string)) }
+    body["max_tool_calls"] = maxToolCalls.map { .number(Double($0)) }
+    body["cache_control"] = cacheControl
+    body["user"] = user.map(JSONValue.string)
+    body["prompt_cache_key"] = promptCacheKey.map(JSONValue.string)
+    body["prompt_cache_retention"] = promptCacheRetention.map(JSONValue.string)
+    body["prompt_cache_options"] = promptCacheOptions
+    body["safety_identifier"] = safetyIdentifier.map(JSONValue.string)
+    body["session_id"] = sessionId.map(JSONValue.string)
+    body["trace"] = trace
+    body["stream_options"] = streamOptions
+    body["access_programs"] = accessPrograms
+    body["context_management"] = contextManagement
+    body["conversation"] = conversation
+    body["debug"] = debug
+    body["deferred_tools"] = deferredTools
+    body["image_config"] = imageConfig
+    body["models"] = models
+    body["plugins"] = plugins
+    body["prompt"] = prompt
+    body["route"] = route
+    body["stop_server_tools_when"] = stopServerToolsWhen
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(body)
+  }
+}
+
+public struct ResponsesUsage: Sendable, Equatable {
+  /// Input already includes cache reads and writes. Output includes reasoning.
+  public let inputTokens: Int
+  public let outputTokens: Int
+  public let totalTokens: Int
+  public let raw: JSONValue
+
+  fileprivate init?(_ value: JSONValue?) {
+    guard let value, let input = value["input_tokens"]?.intValue, input >= 0,
+      let output = value["output_tokens"]?.intValue, output >= 0,
+      let total = value["total_tokens"]?.intValue, input <= total, total - input == output
+    else { return nil }
+    inputTokens = input
+    outputTokens = output
+    totalTokens = total
+    raw = value
+  }
+}
+
+private struct InvalidResponsesReply: Error {}
+
+public struct ResponsesResponse: Sendable {
+  public let id: String
+  public let model: String
+  /// A receipt-only replay has no output, status or usage.
+  public let receiptOnly: Bool
+  public let status: String?
+  public let output: [JSONValue]?
+  public let usage: ResponsesUsage?
+  public let aipay: AIPayReceipt
+  public let requestKeys: RequestKeys
+  public let raw: JSONValue
+
+  fileprivate init(_ value: JSONValue, keys: RequestKeys) throws {
+    guard let id = value["id"]?.stringValue, id.hasPrefix("resp_"),
+      let model = value["model"]?.stringValue,
+      let receipt = generationReceipt(value["aipay"]) else { throw InvalidResponsesReply() }
+    self.id = id
+    self.model = model
+    raw = value
+    requestKeys = keys
+    aipay = receipt
+    receiptOnly = value["type"] == "aipay_receipt"
+    if receiptOnly {
+      guard receipt.replayed == true, value["aipay"]?["note"]?.stringValue != nil
+      else { throw InvalidResponsesReply() }
+      status = nil
+      output = nil
+      usage = nil
+    } else {
+      guard value["object"] == "response", value["store"] == false,
+        let state = value["status"]?.stringValue, state == "completed" || state == "incomplete",
+        let items = value["output"]?.arrayValue, let counts = ResponsesUsage(value["usage"])
+      else { throw InvalidResponsesReply() }
+      output = items
+      status = state
+      usage = counts
+    }
+  }
+}
+
+/// The raw frame keeps additional response event types and typed output items.
+public struct ResponsesEvent: Sendable {
+  public let type: String
+  public let raw: JSONValue
+  /// Present on response.completed, response.incomplete, and JSON replay only.
+  public let response: ResponsesResponse?
+  public var sequenceNumber: Int? { raw["sequence_number"]?.intValue }
+  public var delta: String? { raw["delta"]?.stringValue }
+  public var aipay: AIPayReceipt? { response?.aipay }
+}
+
+/// Require both the matching settled event and the end marker. A JSON recovery
+/// response produces a single replay event, even when stream was requested.
+public struct ResponsesStream: AsyncSequence, Sendable {
+  public typealias Element = ResponsesEvent
+  public let requestKeys: RequestKeys
+  fileprivate let model: String
+  fileprivate let body: AsyncThrowingStream<Data, any Error>?
+  fileprivate let replay: ResponsesResponse?
+
+  public func makeAsyncIterator() -> Iterator { Iterator(self) }
+
+  public struct Iterator: AsyncIteratorProtocol {
+    private let keys: RequestKeys
+    private let model: String
+    private var body: AsyncThrowingStream<Data, any Error>.AsyncIterator?
+    private var replay: ResponsesResponse?
+    private var parser = SSEDataFrameParser()
+    private var frames: [String] = []
+    private var index = 0
+    private var id: String?
+    private var terminal: ResponsesEvent?
+    private var finished = false
+
+    fileprivate init(_ source: ResponsesStream) {
+      keys = source.requestKeys
+      model = source.model
+      body = source.body?.makeAsyncIterator()
+      replay = source.replay
+    }
+
+    public mutating func next() async throws -> ResponsesEvent? {
+      if finished { return nil }
+      if let value = replay {
+        replay = nil
+        finished = true
+        return ResponsesEvent(type: "replay", raw: value.raw, response: value)
+      }
+      do {
+        while true {
+          if let frame = frames.popLast() {
+            if frame == "[DONE]" {
+              guard let terminal else { throw InvalidResponsesReply() }
+              finished = true
+              body = nil
+              return terminal
+            }
+            guard let event = JSONValue.parse(Data(frame.utf8)) else { throw InvalidResponsesReply() }
+            if event["type"] == "error" || event["type"] == "response.failed"
+              || event["error"]?.objectValue != nil {
+              throw errorFromEnvelope(status: 200, body: event, requestKeys: keys)
+            }
+            if let value = try decode(event) { return value }
+            continue
+          }
+          guard var it = body, let chunk = try await it.next() else { throw InvalidResponsesReply() }
+          body = it
+          frames = try parser.feed(chunk).reversed()
+        }
+      } catch {
+        body = nil
+        finished = true
+        if let apiError = error as? AIPayApiError { throw apiError }
+        if error is CancellationError { throw error }
+        throw StreamTruncatedError(
+          "Incomplete Responses stream. Keep the original payload and request keys.",
+          requestKeys: keys, underlying: error)
+      }
+    }
+
+    private mutating func decode(_ json: JSONValue) throws -> ResponsesEvent? {
+      guard terminal == nil, let name = json["type"]?.stringValue, name.hasPrefix("response."),
+        json["sequence_number"]?.intValue == index else { throw InvalidResponsesReply() }
+      let reply = json["response"]
+      if name == "response.created" {
+        guard index == 0, let value = reply?["id"]?.stringValue, value.hasPrefix("resp_"),
+          reply?["object"] == "response", reply?["model"]?.stringValue == model
+        else { throw InvalidResponsesReply() }
+        id = value
+      } else {
+        guard let id else { throw InvalidResponsesReply() }
+        if name == "response.in_progress" {
+          guard reply?["id"]?.stringValue == id, reply?["model"]?.stringValue == model
+          else { throw InvalidResponsesReply() }
+        } else if name == "response.completed" || name == "response.incomplete" {
+          guard let reply else { throw InvalidResponsesReply() }
+          let value = try ResponsesResponse(reply, keys: keys)
+          guard value.model == model, value.id == id, let status = value.status,
+            name == "response." + status else { throw InvalidResponsesReply() }
+          terminal = ResponsesEvent(type: name, raw: json, response: value)
+          return nil
+        }
+      }
+      index += 1
+      return ResponsesEvent(type: name, raw: json, response: nil)
+    }
+  }
+}
+
+extension AIPayClient {
+  public var responses: Responses { Responses(core: core) }
+
+  public struct Responses: Sendable {
+    let core: ClientCore
+
+    public func create(_ params: ResponsesParams) async throws -> ResponsesResponse {
+      let reply = try await send(params, stream: false)
+      guard let response = reply.replay else {
+        throw AIPayTransportError(
+          phase: .response, underlying: UnexpectedEventStream(), requestKeys: reply.requestKeys)
+      }
+      return response
+    }
+
+    public func stream(_ params: ResponsesParams) async throws -> ResponsesStream {
+      try await send(params, stream: true)
+    }
+
+    private func send(_ params: ResponsesParams, stream: Bool) async throws -> ResponsesStream {
+      let reply = try await core.sendGeneration(
+        .responses, body: params.body(stream: stream), model: params.model, stream: stream,
+        idempotencyKey: params.idempotencyKey, replayKey: params.replayKey,
+        limits: SentOutputLimits(maxTokens: nil, maxCompletionTokens: nil, maxOutputTokens: params.maxOutputTokens)
+      ) { try ResponsesResponse($0, keys: $1) }
+      switch reply {
+      case .events(let body, let keys):
+        return ResponsesStream(requestKeys: keys, model: params.model, body: body, replay: nil)
+      case .document(let value):
+        return ResponsesStream(requestKeys: value.requestKeys, model: params.model, body: nil, replay: value)
+      }
+    }
+  }
+}

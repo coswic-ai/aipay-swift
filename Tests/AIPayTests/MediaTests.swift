@@ -22,6 +22,34 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(wire["reasoning"], ["summary":"concise"])
   }
 
+  func testExaSearchAndCatalog() throws {
+    let old: (String?, String?, Int?, Int?, Int?, [String]?, [String]?) -> WebSearchOptions = WebSearchOptions.init
+    XCTAssertEqual(old(nil, nil, 1, nil, nil, nil, nil), WebSearchOptions(maxUses: 1))
+    XCTAssertNil(WebSearchOptions(searchContextSize: "medium").maxCharacters)
+    var params = ChatParams(model: "model", messages: [])
+    params.webSearch = WebSearchOptions(engine: "exa", mode: "auto", maxUses: 1, maxCharacters: 512, searchContextSize: "low", includeDomains: ["example.org"])
+    let body = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(ChatRequestBody(params: params, stream: false)))
+    XCTAssertEqual(body["tools"], [["type":"web_search","parameters":[
+      "engine":"exa","mode":"auto","max_uses":1,"max_characters":512,"search_context_size":"low","include_domains":["example.org"]]]])
+    let native = try XCTUnwrap(ModelCapabilities(json: ["web_search":["engine":"native"]]))
+    XCTAssertEqual(native.webSearchEngines, ["native"])
+    XCTAssertNil(native.exaSearchPriceUSD())
+    let caps = try XCTUnwrap(ModelCapabilities(json: ["web_search":[
+      "engine":"native","engines":["native","exa"],"exa":[
+        "modes":["auto":["per_search_retail_usd":"0.007"],"deep":["per_search_retail_usd":"0.012"]],
+        "max_results_limit":10,"max_characters_limit":100000,"default_max_results":2,
+        "default_max_characters":512,"max_input_tokens_per_round":4096]]]))
+    XCTAssertEqual(caps.webSearchEngines, ["native","exa"])
+    XCTAssertNil(caps.exaSearchPriceUSD(mode: "unlisted"))
+    XCTAssertEqual(caps.exaSearchPriceUSD(), "0.007")
+    XCTAssertEqual(caps.exaSearchPriceUSD(mode: "deep"), "0.012")
+    XCTAssertEqual(caps.exaMaxResults, 10)
+    XCTAssertEqual(caps.exaMaxCharacters, 100000)
+    XCTAssertEqual(caps.exaDefaultMaxResults, 2)
+    XCTAssertEqual(caps.exaDefaultMaxCharacters, 512)
+    XCTAssertEqual(caps.exaMaxInputTokensPerRound, 4096)
+  }
+
   func testWebSearchAndOptionalDetails() throws {
     var params = ChatParams(model: "model", messages: [])
     params.tools = [.function(name: "lookup")]
@@ -112,7 +140,7 @@ final class MediaTests: XCTestCase {
     ])
     let api = makeClient(transport).audio.transcriptions
     let input = TranscriptionAudio(bytes: Data([1, 2]), format: "wav")
-    let call = try await api.create(model: "m", inputAudio: input, language: "zh", prompt: "嗨", responseFormat: "verbose_json")
+    let call = try await api.create(model: "m", inputAudio: input, language: "zh", prompt: "嗨", responseFormat: "verbose_json", provider: .zeroDataRetention)
     XCTAssertEqual(call.text, "")
     XCTAssertEqual(call.seconds, 1.125)
     XCTAssertEqual(call.aipay.costUUsd, "1234")
@@ -121,9 +149,9 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(request.header("Authorization"), "Bearer token-abc")
     XCTAssertNil(request.header("Replay-Key"))
     XCTAssertEqual(request.json, ["model": "m", "input_audio": ["format": "wav", "data": "AQI="],
-                                  "language": "zh", "prompt": "嗨", "response_format": "verbose_json"])
+                                  "language": "zh", "prompt": "嗨", "response_format": "verbose_json", "provider": ["zdr": true]])
     let second = try await api.create(model: "m", inputAudio: input, language: "zh", prompt: "嗨",
-                                      responseFormat: "verbose_json", idempotencyKey: call.requestKeys.idempotencyKey)
+                                      responseFormat: "verbose_json", idempotencyKey: call.requestKeys.idempotencyKey, provider: .zeroDataRetention)
     XCTAssertNil(second.text)
     XCTAssertEqual(second.aipay.replayed, true)
     XCTAssertEqual(second.requestKeys, call.requestKeys)
@@ -149,22 +177,121 @@ final class MediaTests: XCTestCase {
     }
   }
 
+  func testEmbeddingWidthMayDifferOnlyWithAnExplicitIgnoredParameter() async throws {
+    let wide = #"[{"object":"embedding","index":0,"embedding":"AACAPwAAAEA="}]"#
+    let ignored = String(receiptJSON.dropLast()) + #","ignored_parameters":["dimensions"]}"#
+    let transport = MockTransport([
+      { jsonResponse(200, #"{"model":"e","object":"list","data":\#(wide),"aipay":\#(ignored)}"#) },
+      { jsonResponse(200, #"{"model":"e","object":"list","data":\#(wide),"aipay":\#(receiptJSON)}"#) },
+    ])
+    let api = makeClient(transport).embeddings
+    let delivered = try await api.createBatch(model: "e", inputs: ["a"], dimensions: 1)
+    XCTAssertEqual(delivered.dimensions, 2)
+    XCTAssertEqual(delivered.vectors, [[1, 2]])
+    do {
+      _ = try await api.createBatch(model: "e", inputs: ["a"], dimensions: 1, idempotencyKey: "same")
+      XCTFail("accepted an unexplained width change")
+    } catch {
+      XCTAssertEqual(requestKeysOf(error)?.idempotencyKey, "same")
+    }
+    XCTAssertEqual(transport.requests.count, 2)
+  }
+
+  func testEmbeddingBatchAndGroupPreserveLocations() async throws {
+    let replay = receiptJSON.replacingOccurrences(of: "false", with: "true")
+    let flat = #"[{"object":"embedding","index":1,"embedding":"AAAAQA=="},{"object":"embedding","index":0,"embedding":"AACAPw=="}]"#
+    let grouped = #"[{"object":"embedding","index":2,"document_index":1,"embedding":"AABAQA=="},{"object":"embedding","index":0,"document_index":0,"embedding":"AACAPw=="},{"object":"embedding","index":1,"document_index":0,"embedding":"AAAAQA=="}]"#
+    let transport = MockTransport([
+      { jsonResponse(200, #"{"model":"e","object":"list","data":\#(flat),"aipay":\#(receiptJSON)}"#) },
+      { jsonResponse(200, #"{"model":"e","object":"list","data":\#(grouped),"aipay":\#(receiptJSON)}"#) },
+      { jsonResponse(200, #"{"model":"e","object":"list","data":[],"aipay":\#(replay)}"#) },
+    ])
+    let api = makeClient(transport).embeddings
+    let batch = try await api.createBatch(model: "e", inputs: ["a", "b"], dimensions: 1, inputType: "query")
+    XCTAssertEqual(batch.vectors, [[1], [2]])
+    XCTAssertEqual(batch.dimensions, 1)
+    XCTAssertEqual(transport.requests.first?.json, [
+      "model": "e", "input": ["a", "b"], "encoding_format": "base64", "dimensions": 1, "input_type": "query",
+    ])
+    let groups = [["one", "two"], ["three"]]
+    let output = try await api.createGrouped(model: "e", documents: groups)
+    XCTAssertEqual(output.documents, [[[1], [2]], [[3]]])
+    XCTAssertEqual(transport.requests.last?.json, [
+      "model": "e", "input": [["one", "two"], ["three"]], "input_type": "document", "encoding_format": "base64",
+    ])
+    let receipt = try await api.createGrouped(model: "e", documents: groups)
+    XCTAssertTrue(receipt.documents.isEmpty)
+    XCTAssertNil(receipt.dimensions)
+    XCTAssertEqual(transport.requests.count, 3)
+    let row = try XCTUnwrap(ModelInfo(json: [
+      "id": "e", "aipay": ["operation": "embeddings", "embedding": [
+        "dimensions": 384, "dimensions_parameter": true, "batch": true,
+        "contextual_documents": true, "max_batch_size_base64": 512,
+      ]],
+    ]))
+    XCTAssertEqual(row.embeddingDimensions, 384)
+    XCTAssertTrue(row.supportsEmbeddingDimensions)
+    XCTAssertTrue(row.supportsGroupedEmbeddings)
+    XCTAssertTrue(row.supportsBatchEmbeddings)
+    XCTAssertEqual(row.maxEmbeddingBatchSize, 512)
+  }
+
+  func testEmbeddingBatchNeverReturnsPartialOrInvalidData() async throws {
+    let first = #"{"object":"embedding","index":0,"document_index":0,"embedding":"AACAPw=="}"#
+    for rows in [
+      first, first + "," + first,
+      first + #",{"object":"embedding","index":1,"document_index":0,"embedding":"AAAAQA=="}"#,
+      first + #",{"object":"embedding","index":1,"embedding":"AAAAQA=="}"#,
+      first + #",{"object":"embedding","index":1,"document_index":1,"embedding":"AACAfw=="}"#,
+      first + #",{"object":"embedding","index":1,"document_index":1,"embedding":"AAA="}"#,
+      first + #",{"object":"embedding","index":1,"document_index":1,"embedding":"AAAAQAAAAEA="}"#,
+      first + #",{"object":"embedding","index":2,"document_index":1,"embedding":"AAAAQA=="}"#,
+    ] {
+      let transport = MockTransport([
+        { jsonResponse(200, #"{"model":"e","object":"list","data":[\#(rows)],"aipay":\#(receiptJSON)}"#) }
+      ])
+      do {
+        _ = try await makeClient(transport).embeddings.createGrouped(
+          model: "e", documents: [["one"], ["two"]], idempotencyKey: "same")
+        XCTFail("expected invalid response")
+      } catch {
+        XCTAssertEqual(requestKeysOf(error)?.idempotencyKey, "same")
+        XCTAssertEqual(transport.requests.count, 1)
+      }
+    }
+  }
+
+  func testEmbeddingBatchLargeResultUsesOnePost() async throws {
+    let encoded = Data(repeating: 0, count: 4096).base64EncodedString()
+    let rows = (0..<300).map {
+      #"{"object":"embedding","index":\#($0),"embedding":"\#(encoded)"}"#
+    }.joined(separator: ",")
+    let transport = MockTransport([
+      { jsonResponse(200, #"{"model":"e","object":"list","data":[\#(rows)],"aipay":\#(receiptJSON)}"#) }
+    ])
+    let result = try await makeClient(transport).embeddings.createBatch(
+      model: "e", inputs: Array(repeating: "x", count: 300), dimensions: 1024)
+    XCTAssertEqual(result.vectors.count, 300)
+    XCTAssertEqual(result.vectors.last?.count, 1024)
+    XCTAssertEqual(transport.requests.count, 1)
+  }
+
   func testVectorAndImage() async throws {
     let transport = MockTransport([
       { jsonResponse(200, #"{"model":"e","object":"list","data":[{"object":"embedding","index":0,"embedding":[0.25,-1]}],"aipay":\#(receiptJSON)}"#) },
       { jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"AQI=","media_type":"image/png"}],"usage":{"image_count":1},"aipay":\#(receiptJSON)}"#) },
     ])
     let client = makeClient(transport)
-    let vector = try await client.embeddings.create(model: "e", input: "abc", encodingFormat: "float", inputType: "query")
+    let vector = try await client.embeddings.create(model: "e", input: "abc", encodingFormat: "float", inputType: "query", provider: .zeroDataRetention)
     XCTAssertEqual(vector.data.first?.embedding, [0.25, -1])
     XCTAssertEqual(transport.requests.first?.url.path, "/v1/embeddings")
-    XCTAssertEqual(transport.requests.first?.json, ["model": "e", "input": "abc", "encoding_format": "float", "input_type": "query"])
+    XCTAssertEqual(transport.requests.first?.json, ["model": "e", "input": "abc", "encoding_format": "float", "input_type": "query", "provider": ["zdr": true]])
     XCTAssertNil(vector.requestKeys.replayKey)
-    let image = try await client.images.generate(model: "i", prompt: "sky", n: 2, aspectRatio: "1:1", outputFormat: "png")
+    let image = try await client.images.generate(model: "i", prompt: "sky", n: 2, aspectRatio: "1:1", outputFormat: "png", provider: .zeroDataRetention)
     XCTAssertEqual(image.data.first?.b64JSON, "AQI=")
     let request = try XCTUnwrap(transport.requests.last)
     XCTAssertEqual(request.url.path, "/v1/images")
-    XCTAssertEqual(request.json, ["model": "i", "prompt": "sky", "n": 2, "aspect_ratio": "1:1", "output_format": "png"])
+    XCTAssertEqual(request.json, ["model": "i", "prompt": "sky", "n": 2, "aspect_ratio": "1:1", "output_format": "png", "provider": ["zdr": true]])
     let replay = try XCTUnwrap(image.requestKeys.replayKey)
     XCTAssertEqual(request.header("Replay-Key"), replay)
     XCTAssertFalse(String(reflecting: image.requestKeys).contains(replay))

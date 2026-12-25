@@ -30,8 +30,28 @@ public struct ModelCapabilities: Sendable, Equatable {
   public let outputs: [String]
   public let parameters: Parameters
   public var verbosity: Bool? { raw["verbosity"]?.boolValue }
+  /// True when this route accepts POST /v1/messages. Check ModelInfo.isAvailable separately.
+  public var supportsMessages: Bool { raw["messages_api"]?["endpoint"] == "/v1/messages" }
+  /// Choices for function tools. nil means no list was published. With tools, auto is the default.
+  public var toolChoiceModes: [String]? { raw["tool_choice_modes"]?.stringArray }
+  /// Values for Messages tool_choice.type. The "tool" choice also needs a name.
+  public var messagesToolChoiceModes: [String]? { raw["messages_api"]?["tool_choice_modes"]?.stringArray }
+  public var responsesToolChoiceModes: [String]? { raw["responses_api"]?["tool_choice_modes"]?.stringArray }
+  public var supportsResponses: Bool { raw["responses_api"]?["endpoint"] == "/v1/responses" }
   public var webSearchMaxUses: Int? { raw["web_search"]?["max_uses_limit"]?.intValue }
   public var webSearchPriceUSD: String? { raw["web_search"]?["per_search_retail_usd"]?.stringValue }
+  public var webSearchEngines: [String] {
+    raw["web_search"]?["engines"]?.stringArray ?? raw["web_search"]?["engine"]?.stringValue.map { [$0] } ?? []
+  }
+  /// Price per search in USD, or nil if this mode is unavailable.
+  public func exaSearchPriceUSD(mode: String = "auto") -> String? {
+    raw["web_search"]?["exa"]?["modes"]?[mode]?["per_search_retail_usd"]?.stringValue
+  }
+  public var exaMaxResults: Int? { raw["web_search"]?["exa"]?["max_results_limit"]?.intValue }
+  public var exaMaxCharacters: Int? { raw["web_search"]?["exa"]?["max_characters_limit"]?.intValue }
+  public var exaDefaultMaxResults: Int? { raw["web_search"]?["exa"]?["default_max_results"]?.intValue }
+  public var exaDefaultMaxCharacters: Int? { raw["web_search"]?["exa"]?["default_max_characters"]?.intValue }
+  public var exaMaxInputTokensPerRound: Int? { raw["web_search"]?["exa"]?["max_input_tokens_per_round"]?.intValue }
   public var samplingParameters: [String] { raw["sampling_parameters"]?.stringArray ?? [] }
   public var cacheControlTTLs: [String] { raw["prompt_cache"]?["cache_control_ttls"]?.stringArray ?? [] }
   /// A missing catalog fact is unknown. Only offer an off switch if canDisableReasoning is true.
@@ -114,10 +134,58 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
   public let outputModalities: [String]?
   /// Precision of the upstream endpoints this model's route can reach (`fp8`, `bf16`, `unknown`, …).
   public let upstreamQuantization: [String]?
-  /// Whether the upstream's zero-data-retention list includes every endpoint this route can reach
-  /// (the upstream's list, not an AI Pay guarantee); nil when not known.
+  /// True only when all reachable endpoints were listed for zero data retention (ZDR)
+  /// and explicitly excluded Safety Retention. Nil when unknown. Routes can change.
   public let upstreamZeroDataRetention: Bool?
+  /// True when this priced model can currently enforce provider.zdr.
+  public let supportsZeroDataRetention: Bool?
   public let raw: JSONValue
+
+  /// Announced upstream retirement date (YYYY-MM-DD, UTC).
+  public var expirationDate: String? { raw["expiration_date"]?.stringValue }
+
+  /// AI Pay's planned end of price renewals (UTC). Check availability separately.
+  public var stopSellingAt: String? { raw["aipay"]?["stop_selling_at"]?.stringValue }
+
+  /// Additional output reserved once per request. The requested limit is unchanged.
+  public var extraOutputTokensReserved: Int? { raw["aipay"]?["extra_output_tokens_reserved"]?.intValue }
+
+  /// Token allowance for images alone. Text and output are reserved separately.
+  public struct ImageEstimate: Sendable, Equatable {
+    public let smallMaxSidePixels: Int
+    public let smallImageTokens: Int
+    public let tileSidePixels: Int
+    public let tokensPerTile: Int
+    public let initialMultiplier: Int
+  }
+
+  public var imageInputReservationLimit: Int? {
+    let info = raw["aipay"]?["image_input"]
+    return info?["max_input_tokens_reserved"]?.intValue ?? info?["input_tokens_reserved"]?.intValue
+  }
+
+  public var imageInputEstimate: ImageEstimate? {
+    guard let info = raw["aipay"]?["image_input"],
+      info["reservation"]?.stringValue == "content_estimate",
+      let fields = info["estimate"],
+      let side = fields["small_max_side_pixels"]?.intValue, side > 0,
+      let small = fields["small_image_tokens"]?.intValue, small > 0,
+      let tile = fields["tile_side_pixels"]?.intValue, tile > 0,
+      let large = fields["tokens_per_tile"]?.intValue, large > 0,
+      let multiplier = fields["initial_multiplier"]?.intValue, multiplier > 0
+    else { return nil }
+    return ImageEstimate(
+      smallMaxSidePixels: side, smallImageTokens: small, tileSidePixels: tile,
+      tokensPerTile: large, initialMultiplier: multiplier)
+  }
+
+  private var embedding: JSONValue? { raw["aipay"]?["embedding"] }
+  public var embeddingDimensions: Int? { embedding?["dimensions"]?.intValue }
+  public var supportsEmbeddingDimensions: Bool { embedding?["dimensions_parameter"]?.boolValue == true }
+  public var supportsGroupedEmbeddings: Bool { embedding?["contextual_documents"]?.boolValue == true }
+  public var supportsBatchEmbeddings: Bool { embedding?["batch"]?.boolValue == true }
+  /// Max number of texts or chunks across all documents for the batch methods.
+  public var maxEmbeddingBatchSize: Int? { embedding?["max_batch_size_base64"]?.intValue }
 
   /// True for chat models (`/v1/chat/completions`).
   public var isChat: Bool { operation == "chat" }
@@ -155,6 +223,7 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
     outputModalities = a["output_modalities"]?.stringArray
     upstreamQuantization = a["upstream_quantization"]?.stringArray
     upstreamZeroDataRetention = a["upstream_zero_data_retention"]?.boolValue
+    supportsZeroDataRetention = a["supports_zero_data_retention"]?.boolValue
     raw = json
   }
 }

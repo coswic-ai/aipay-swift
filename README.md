@@ -16,7 +16,7 @@ The examples use placeholder hosts (`https://api.aipay.example`, `https://auth.a
 Swift Package Manager, in Xcode (File → Add Package Dependencies) or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.4.0"),
+.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.7.0"),
 // target dependency:
 .product(name: "AIPay", package: "aipay-swift"),
 ```
@@ -78,6 +78,12 @@ Driving the browser yourself: `let url = try await session.beginSignIn()`, open 
 
 ## 3. Call models (the bill travels with the response)
 
+Check `upstreamZeroDataRetention` in the `GET /v1/models` result. Only reachable
+endpoints listed for zero data retention (ZDR) that explicitly exclude Safety Retention qualify.
+The value is true if all qualify, false if any do not, and unknown when absent or null
+(including older observations). This describes the last valid price observation.
+It does not restrict the route of a future request.
+
 ```swift
 let client = AIPayClient(baseURL: URL(string: "https://api.aipay.example")!, session: session)
 
@@ -112,7 +118,7 @@ for try await event in stream {
 
 For models with `aipay.image_generation.maximum_image_bytes` above 4 MiB, confirm that version 0.3.0 or later is available and installed before calling `images.generate`. A single image can use the entire 12 MiB decoded limit. A shorter response bills only delivered images. Save both request keys before retrying a lost response.
 
-If an older SDK fails to display a generated image because it exceeds 4 MiB, AI Pay has already charged for and saved the image. Upgrade and resend the same request with the original Idempotency-Key and Replay-Key to retrieve it without another charge.
+If an older SDK fails to display a generated image because it exceeds 4 MiB, AI Pay has already charged for the image and keeps it encrypted for 15 minutes. Within 15 minutes of settlement, upgrade and resend the same request with the original Idempotency-Key and Replay-Key to retrieve it without another charge; after that only the receipt is returned.
 
 Use your signed-in `client` and run only the call you need after confirming the cost.
 
@@ -171,10 +177,39 @@ Every network call goes through `AIPayHTTPTransport`; pass your own to `AIPayCli
 
 Live audio and webhooks.
 
+### Embed multiple texts (0.5.0)
+
+Choose an available `embeddings` model in `/v1/models` and use its ID as `model`.
+Ask for `ai.embeddings.create` and `wallet.charge`. Check `aipay.embedding.batch` for
+the first call and `contextual_documents` for the second. Each example makes one
+separately billed request. A flat list keeps texts independent. Nested lists keep chunks
+of the same document together. Use flat input for queries.
+
+```swift
+let batch = try await client.embeddings.createBatch(model: model, inputs: ["red", "blue"])
+let grouped = try await client.embeddings.createGrouped(
+  model: model, documents: [["first page", "second page"], ["another document"]]
+)
+// batch.vectors contains [Float] vectors. grouped.documents keeps both groups.
+```
+
+Both methods request Base64 and decode little-endian Float32 vectors. Check
+`ModelInfo.supportsBatchEmbeddings`, `maxEmbeddingBatchSize` (all chunks combined),
+`supportsGroupedEmbeddings` and `supportsEmbeddingDimensions` before using optional features.
+Keep using `create` for a single string. Each non-empty text must fit
+`maximum_input_bytes` and together they must fit `maximum_batch_input_bytes`.
+Use `dimensions` only when `dimensions_parameter` is true and keep a consistent
+width across indexing and search. Check the actual width before saving a vector.
+
+The SDK never splits or retries a batch. Save the vectors immediately. A result
+over 1 MiB can only replay the receipt, even with a replay key. Empty results on
+a replay mean the vectors could not be recovered. Resend only the same payload
+with the same keys to avoid a second charge.
+
 ### Contextual embedding queries
 
 Check `aipay.embedding.maximum_input_bytes` and `aipay.embedding.input_types` in the model list.
-Use the same model and vector dimensions for indexing and searching. Send one string. When the model
+Use the same model and vector dimensions for indexing and searching. When the model
 lists `query`, use `document` for indexing (the default) and `query` for searches. Omit the option on
 other models. Some models automatically truncate long strings. Split long documents to preserve all
 the text. Shorten a rejected input and use a new request key after changing it.
@@ -214,9 +249,13 @@ let clip = try await client.chat.completions.create(videoParams)
 
 ## Native web search and usage details (0.3.0)
 
-Select an available model with `aipay.capabilities.web_search` in `GET /v1/models`.
+Select an available model with `native` in `aipay.capabilities.web_search.engines` (or `engine` equal to `native` on older servers) for this example.
 Read `per_search_retail_usd` for the price of each search. Enable only on request.
 The existing chat grant works. The default is one use, up to `max_uses_limit`.
+You pay for searches up to the requested limit. If a native provider exceeds it,
+AI Pay covers the extra search fees and pauses native search on that model
+for 30 days. Check `/v1/models` again before requesting search. Ordinary
+chat and previously issued receipts remain available.
 The model can skip searching. Results count as input. The hold includes the
 search budget and each round of input and output. Actual charges cannot exceed it.
 
@@ -224,7 +263,7 @@ search budget and each round of input and output. Actual charges cannot exceed i
 var params = ChatParams(model: searchID, messages: [
   .user("Find the latest Python release. Cite python.org.")
 ], maxTokens: 512)
-params.webSearch = WebSearchOptions(maxUses: 1)
+params.webSearch = WebSearchOptions(engine: "native", maxUses: 1)
 let result = try await client.chat.completions.create(params)
 let sources = result.choices.first?.message.annotations ?? []
 let hits = result.usage.cachedTokens
@@ -240,6 +279,33 @@ include `created` (Unix seconds), `usage.prompt_tokens_details.cached_tokens`,
 and `usage.server_tool_use_details.web_search_requests`. Missing readings are unknown.
 Older responses and replays may omit them. Never add the details to totals again.
 Use `usage.created` on receipt events and `usage.cachedTokens`, `usage.cacheWriteTokens`, `usage.reasoningTokens` and `usage.webSearchRequests` on both paths.
+
+### Choose a search engine (0.6.0)
+
+Check `aipay.capabilities.web_search.engines` in `GET /v1/models`. With
+automatic selection, `mode`, `max_characters` or `search_context_size` require
+Exa. Other requests prefer native search when available and use Exa otherwise.
+Pin `native` if the query must stay with the model provider.
+Exa receives the search query. Keep confidential data out of it.
+
+For Exa, keep all messages text-only. An attachment anywhere in the history
+returns HTTP 400 with no charge. Use just one domain list. Search tools accept
+`allowed_domains` or `excluded_domains` and the aliases `include_domains`
+or `exclude_domains`. For `openrouter:web_search` use `parameters` only.
+Check `web_search.exa` and read
+`modes.auto.per_search_retail_usd` for the example below. Replace the
+search tool in the example above with these settings. The charge for an
+empty result can be the same as for a match. The receipt records billed
+searches in `aipay.usage.web_search`.
+
+```swift
+params.webSearch = WebSearchOptions(
+  engine: "exa", mode: "auto", maxUses: 1, maxResults: 2, maxCharacters: 512)
+```
+
+Use `webSearchEngines` and `exaSearchPriceUSD()` on `ModelCapabilities` to check availability and the auto price. A missing price means the mode is unavailable.
+
+For each result, `maxCharacters` overrides `searchContextSize` (`low`, `medium` or `high`). If HTTP 400 includes `details.limit = exa_first_band`, lower the result count, length, output or search count. This refusal is free.
 
 ## Optional controls and long text
 
@@ -295,3 +361,92 @@ A tiered request needs a server token quote for an automatic smaller retry.
 ## License
 
 MIT — see `LICENSE`.
+
+## Require zero data retention
+
+Start with an authorized `client`. Check `aipay.supports_zero_data_retention`
+and send `provider.zdr=true`. The API verifies the route again at dispatch.
+It excludes Safety Retention and never falls back to an unverified endpoint.
+
+```swift
+let routes = try await client.models.list()
+if let route = routes.first(where: { $0.isChat && $0.supportsZeroDataRetention == true }) {
+  var params = ChatParams(model: route.id, messages: [.user("Hello")], maxTokens: 128)
+  params.provider = ProviderOptions(zdr: true)
+  let result = try await client.chat.completions.create(params)
+  print(result.id)
+}
+```
+
+For Messages, embeddings, images and transcription, use `provider: .zeroDataRetention` or `params.provider = .zeroDataRetention` for Messages.
+The App owner can require this for every request in Console settings.
+`provider.data_collection="deny"` alone only excludes training.
+Keep the restriction on errors. `zdr_unavailable` means the model has no
+verified route. Hosted search and the PDF parser return `zdr_external_processing`.
+Live does not have a verified route. These refusals cost nothing.
+The policy covers routine storage by inference providers. In-memory caching
+and legally required safety review may still apply. AI Pay keeps its own
+billing and replay records.
+
+## OpenAI Responses
+
+Check that the published SDK version is 0.7.0 or later and that its release notes include Responses.
+
+Use `POST /v1/responses` with a signed-in AI Pay client authorized for `ai.chat.create` and `wallet.charge`. This example makes one paid request. Choose a model after checking availability, price and `aipay.capabilities.responses_api.endpoint` in `GET /v1/models`. The service is stateless. Send the conversation again as input and leave `previous_response_id` unset.
+
+```swift
+let routes = try await client.models.list()
+if let row = routes.first(where: {
+  $0.isAvailable && $0.capabilities?.supportsResponses == true
+}) {
+  var params = ResponsesParams(model: row.id, input: "Hello", maxOutputTokens: 256)
+  params.store = false
+  let reply = try await client.responses.create(params)
+  if let cost = reply.aipay.costUUsd { print(cost) }
+  if let output = reply.output { print(output) }
+}
+```
+
+Check `responsesToolChoiceModes` on the capabilities. For events, use `try await client.responses.stream(params)` and iterate with `for try await`.
+
+Read messages, reasoning and function items from `output`. Use tools only after a completed response and validate their arguments. When sending the result back, include the original `function_call` and a `function_call_output` with the same `call_id`. Check `responses_api.tool_choice_modes` before forcing a function.
+
+On a stream, display `response.output_text.delta` events. The final `response.completed` or `response.incomplete` carries the receipt in `response.aipay`. Incomplete output can still cost money. Cache reads and writes are included in input tokens. On interruption, keep the exact payload with its original `max_output_tokens`, idempotency key and replay key. The client sends once. Recovery may return only an `aipay_receipt`, exposed on a stream as one `replay` event.
+
+In a new turn, append the entire previous `output` array to `input` in order. Keep reasoning items, including any `signature`, `format` and `encrypted_content`, intact. Then add one `function_call_output` for each completed, validated call. Never run an undeclared function or execute partial arguments. A receipt alone contains no reusable answer.
+
+With native text and function tools, the service can return `response.reasoning_text.delta` and `response.reasoning_summary_text.delta`. Read the terminal `response.output` as well. When using inline media or hosted search, earlier reasoning is omitted from the model request. Look for `aipay.note`. History annotations and log probabilities are omitted on the next request.
+
+The receipt lists these local fields in `aipay.ignored_parameters` when supplied with non-null values. They do not reach the model. `user`, `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options`, `safety_identifier`, `session_id`, `trace`, `stream_options`. A null optional field has the same effect as omission. Omit `models`, `plugins`, `conversation`, `prompt` and `context_management` or set them to null. Supplying values for them stops the request before payment.
+
+## Anthropic Messages
+
+For AI Pay Messages and per-value tool choices, use TypeScript 0.12.0+, Python, Swift or Kotlin 0.7.0+, or CLI 0.15.0+. Check that the required version is published before installing. These versions do not apply when using the official Anthropic SDK directly.
+
+To choose a function, check `model.capabilities?.toolChoiceModes` for Chat and `model.capabilities?.messagesToolChoiceModes` for Messages. With `tools`, look for `required` (Chat) or `any` (Messages) to require a tool, and `function` (Chat) or `tool` (Messages) for a named function. With tools, omitting the choice and specifying auto both let the model decide. An absent list gives no per-value information.
+
+AI Pay removes `metadata.user_id` before dispatch. If present, `stop_sequences` accepts one to four strings of 1 to 64 characters each. Ignore unknown events and check for new `stop_reason` values. If the output limit cuts off a strict tool call, its unfinished block is omitted. Even after `content_block_stop`, `partial_json` may be incomplete. Wait for the complete reply and require `stop_reason` of `tool_use`, an authorized tool name and valid input before invoking it.
+
+Use an authorized AI Pay client with `ai.chat.create` and `wallet.charge`. Check the price and choose an available row advertising `aipay.capabilities.messages_api`. This example makes one paid call to `POST /v1/messages`.
+
+**Swift**
+
+```swift
+let routes = try await client.models.list()
+if let row = routes.first(where: {
+  $0.isAvailable && $0.capabilities?.supportsMessages == true
+}) {
+  let params = MessagesParams(
+    model: row.id, messages: [["role": "user", "content": "Hello"]],
+    maxTokens: 256)
+  let reply = try await client.messages.create(params)
+  if let cost = reply.aipay.costUUsd { print(cost) }
+  if let content = reply.content { print(content) }
+}
+```
+
+For streaming, use `client.messages.stream`. Read the cumulative `usage` and `aipay` receipt in `message_delta` once, then require `message_stop`. A JSON recovery response produces one `replay` event. A `type` of `aipay_receipt` means only the receipt is available. The SDK sends Messages once. Keep keys private and review the outcome before resending. Preserve document citations only when returned, and retain signatures with thinking blocks in conversation history.
+
+If a chat request loses its response after automatic budget adjustment, inspect `requestKeysOf(error)?.sentOutputLimits` when request keys are present. Recreate the actual sent values of `max_tokens` and `max_completion_tokens`, omitting fields that were absent. Empty limits mean neither was sent. Missing limit metadata leaves the values unknown. Keep the original keys with that payload.
+
+Use `expiration_date` and `aipay.stop_selling_at` from `GET /v1/models` to plan a move before the earlier UTC deadline. Check availability separately.

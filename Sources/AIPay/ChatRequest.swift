@@ -354,8 +354,37 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
 /// Set requireParameters to request an error for unsupported optional controls.
 public struct ProviderOptions: Sendable, Equatable, Encodable {
   public var requireParameters: Bool?
-  public init(requireParameters: Bool? = nil) { self.requireParameters = requireParameters }
-  enum CodingKeys: String, CodingKey { case requireParameters = "require_parameters" }
+  /// Only true is accepted. An App can also require zero data retention.
+  public var zdr: Bool?
+  /// Only "deny" is accepted. This excludes training independently of ZDR.
+  public var dataCollection: String?
+
+  public init(requireParameters: Bool? = nil, zdr: Bool? = nil, dataCollection: String? = nil) {
+    self.requireParameters = requireParameters
+    self.zdr = zdr
+    self.dataCollection = dataCollection
+  }
+  enum CodingKeys: String, CodingKey {
+    case requireParameters = "require_parameters"
+    case zdr
+    case dataCollection = "data_collection"
+  }
+}
+
+/// Restrictions available on Messages, embeddings, images and transcription.
+public enum ProviderPrivacy: Sendable, Equatable {
+  case zeroDataRetention
+  case denyCollection
+  case zeroDataRetentionAndDenyCollection
+
+  var json: JSONValue {
+    switch self {
+    case .zeroDataRetention: return ["zdr": .bool(true)]
+    case .denyCollection: return ["data_collection": .string("deny")]
+    case .zeroDataRetentionAndDenyCollection:
+      return ["zdr": .bool(true), "data_collection": .string("deny")]
+    }
+  }
 }
 
 public struct PredictionOptions: Sendable, Equatable, Encodable {
@@ -491,7 +520,7 @@ extension ChatParams: CustomStringConvertible, CustomDebugStringConvertible, Cus
   }
 }
 
-/// Native web search. Set either allowedDomains or excludedDomains. Defaults to one use.
+/// Web search. Check webSearchEngines before choosing Exa. Defaults to one use.
 public struct WebSearchOptions: Sendable, Equatable, Encodable {
   public var engine: String?
   public var mode: String?
@@ -501,8 +530,22 @@ public struct WebSearchOptions: Sendable, Equatable, Encodable {
   public var allowedDomains: [String]?
   public var excludedDomains: [String]?
 
+  public var maxCharacters: Int?
+  public var searchContextSize: String?
+  public var includeDomains: [String]?
+  public var excludeDomains: [String]?
+
   public init(engine: String? = nil, mode: String? = nil, maxUses: Int? = nil, maxResults: Int? = nil,
               maxTotalResults: Int? = nil, allowedDomains: [String]? = nil, excludedDomains: [String]? = nil) {
+    self.init(engine: engine, mode: mode, maxUses: maxUses, maxResults: maxResults,
+              maxTotalResults: maxTotalResults, allowedDomains: allowedDomains, excludedDomains: excludedDomains,
+              maxCharacters: nil, searchContextSize: nil)
+  }
+
+  public init(engine: String? = nil, mode: String? = nil, maxUses: Int? = nil, maxResults: Int? = nil,
+              maxTotalResults: Int? = nil, allowedDomains: [String]? = nil, excludedDomains: [String]? = nil,
+              maxCharacters: Int? = nil, searchContextSize: String? = nil,
+              includeDomains: [String]? = nil, excludeDomains: [String]? = nil) {
     self.engine = engine
     self.mode = mode
     self.maxUses = maxUses
@@ -510,6 +553,10 @@ public struct WebSearchOptions: Sendable, Equatable, Encodable {
     self.maxTotalResults = maxTotalResults
     self.allowedDomains = allowedDomains
     self.excludedDomains = excludedDomains
+    self.maxCharacters = maxCharacters
+    self.searchContextSize = searchContextSize
+    self.includeDomains = includeDomains
+    self.excludeDomains = excludeDomains
   }
 
   private enum CodingKeys: String, CodingKey {
@@ -519,6 +566,10 @@ public struct WebSearchOptions: Sendable, Equatable, Encodable {
     case maxTotalResults = "max_total_results"
     case allowedDomains = "allowed_domains"
     case excludedDomains = "excluded_domains"
+    case maxCharacters = "max_characters"
+    case searchContextSize = "search_context_size"
+    case includeDomains = "include_domains"
+    case excludeDomains = "exclude_domains"
   }
 }
 

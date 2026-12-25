@@ -213,7 +213,10 @@ final class ClientCore: Sendable {
     var token = try await tokenProvider.accessToken()
 
     while true {
-      let keys = RequestKeys(idempotencyKey: idempotencyKey, replayKey: replayKey)
+      let keys = RequestKeys(
+        idempotencyKey: idempotencyKey, replayKey: replayKey,
+        sentOutputLimits: SentOutputLimits(maxTokens: requestParams.maxTokens,
+                                           maxCompletionTokens: requestParams.maxCompletionTokens))
       let body = try ChatRequestBody(params: requestParams, stream: stream).serialized()
       var headers = [
         "Authorization": "Bearer \(token)",
@@ -383,6 +386,7 @@ final class ClientCore: Sendable {
   private func outputPricePerMillion(model: String) async -> Int64? {
     guard let models = try? await listModels(), let row = models.first(where: { $0.id == model }),
       row.raw["aipay"]?["input_price_tiers"] == nil,
+      row.raw["aipay"]?["extra_output_tokens_reserved"] == nil,
       let text = row.pricing.pricesPerMillionUUsd["out_tok"], isDigits(text), let price = Int64(text), price > 0
     else { return nil }
     switch row.pricing.pricingPolicy {

@@ -108,11 +108,11 @@ public struct AIPayUserInfo: Sendable, Equatable {
   /// The user's stable identifier for your app: use it as the account key, never the email (emails
   /// change). Each app sees a different `sub` for the same person.
   public let sub: String
-  /// Present only when the `email` scope was granted.
+  /// Present only when the `email` scope was granted; accounts opened with a Coswic account have none.
   public let email: String?
   /// Whether an external identity provider (such as Google sign-in) ever verified the email.
   public let emailVerified: Bool
-  /// Present only when the `profile` scope was granted.
+  /// Present only when the `profile` scope was granted; accounts opened with a Coswic account have none.
   public let name: String?
 }
 

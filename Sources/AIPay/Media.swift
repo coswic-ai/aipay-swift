@@ -15,13 +15,15 @@ extension AIPayClient {
     /// One audio file. Use a format and response format published for this model.
     public func create(
       model: String, inputAudio: TranscriptionAudio, language: String? = nil, prompt: String? = nil,
-      responseFormat: String? = nil, idempotencyKey: String? = nil, replayKey: String? = nil
+      responseFormat: String? = nil, idempotencyKey: String? = nil, replayKey: String? = nil,
+      provider: ProviderPrivacy? = nil
     ) async throws -> TranscriptionResult {
       guard validBase64(inputAudio.data, maximum: 24_000_000) else { throw MediaError.invalidAudio }
       var payload: [String: JSONValue] = [
         "model": .string(model),
         "input_audio": ["format": .string(inputAudio.format), "data": .string(inputAudio.data)],
       ]
+      payload["provider"] = provider?.json
       payload["language"] = language.map(JSONValue.string)
       payload["prompt"] = prompt.map(JSONValue.string)
       payload["response_format"] = responseFormat.map(JSONValue.string)
@@ -48,16 +50,118 @@ extension AIPayClient {
   public struct Embeddings: Sendable {
     let core: ClientCore
 
+    /// Embed one batch with a single charge. Check the model's Base64 limit before sending.
+    public func createBatch(
+      model: String, inputs: [String], dimensions: Int? = nil, inputType: String? = nil,
+      idempotencyKey: String? = nil, replayKey: String? = nil,
+      provider: ProviderPrivacy? = nil
+    ) async throws -> EmbeddingBatchResult {
+      guard !inputs.isEmpty, !inputs.contains(where: \.isEmpty),
+        inputType == nil || inputType == "query" || inputType == "document"
+      else { throw MediaError.invalidInput }
+      return try await indexed(
+        model: model, input: .array(inputs.map(JSONValue.string)), counts: inputs.map { _ in 1 },
+        dimensions: dimensions, inputType: inputType, idempotencyKey: idempotencyKey, replayKey: replayKey, provider: provider)
+    }
+
+    /// Embed each document together. The output has the same document and chunk positions.
+    public func createGrouped(
+      model: String, documents: [[String]], dimensions: Int? = nil,
+      idempotencyKey: String? = nil, replayKey: String? = nil,
+      provider: ProviderPrivacy? = nil
+    ) async throws -> EmbeddingGroupedResult {
+      guard !documents.isEmpty, documents.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isEmpty) })
+      else { throw MediaError.invalidInput }
+      let batch = try await indexed(
+        model: model, input: .array(documents.map { .array($0.map(JSONValue.string)) }),
+        counts: documents.map(\.count), dimensions: dimensions, inputType: "document",
+        idempotencyKey: idempotencyKey, replayKey: replayKey, provider: provider)
+      var offset = 0
+      var grouped: [[[Float]]] = []
+      if !batch.vectors.isEmpty {
+        for document in documents {
+          grouped.append(Array(batch.vectors[offset..<(offset + document.count)]))
+          offset += document.count
+        }
+      }
+      return EmbeddingGroupedResult(
+        model: model, documents: grouped, dimensions: batch.dimensions, aipay: batch.aipay,
+        requestKeys: batch.requestKeys)
+    }
+
+    private func indexed(
+      model: String, input: JSONValue, counts: [Int], dimensions: Int?, inputType: String?,
+      idempotencyKey: String?, replayKey: String?, provider: ProviderPrivacy?
+    ) async throws -> EmbeddingBatchResult {
+      if let dimensions, !(1...16_384).contains(dimensions) { throw MediaError.invalidInput }
+      var payload: [String: JSONValue] = [
+        "model": .string(model), "input": input, "encoding_format": "base64",
+      ]
+      payload["provider"] = provider?.json
+      payload["input_type"] = inputType.map(JSONValue.string)
+      payload["dimensions"] = dimensions.map { .number(Double($0)) }
+      let expected = counts.reduce(0, +)
+      return try await core.postMedia(
+        "/v1/embeddings", payload: payload, idempotencyKey: idempotencyKey, replayKey: replayKey,
+        limit: 4_194_304
+      ) { json, receipt, keys in
+        guard json["object"]?.stringValue == "list", let items = json["data"]?.arrayValue,
+          items.count == expected || (items.isEmpty && receipt.replayed == true)
+        else { throw MediaError.invalidResponse }
+        if let usage = json["usage"] {
+          guard let n = usage["prompt_tokens"]?.intValue, n >= 0, usage["total_tokens"]?.intValue == n
+          else { throw MediaError.invalidResponse }
+        }
+        let hasDocuments = inputType == "document" || items.first?["document_index"] != nil
+        var docs: [Int] = []
+        if hasDocuments && !items.isEmpty {
+          guard inputType != "query" else { throw MediaError.invalidResponse }
+          for (index, count) in counts.enumerated() {
+            docs.append(contentsOf: repeatElement(index, count: count))
+          }
+        }
+        let resized = dimensions != nil && receipt.ignoredParameters?.contains("dimensions") != true
+        var ordered = [[Float]?](repeating: nil, count: items.count)
+        var width: Int?
+        for item in items {
+          guard item["object"]?.stringValue == "embedding", let i = item["index"]?.intValue,
+            ordered.indices.contains(i), ordered[i] == nil,
+            hasDocuments ? item["document_index"]?.intValue == docs[i] : item["document_index"] == nil,
+            let encoded = item["embedding"]?.stringValue,
+            (1...87_384).contains(encoded.utf8.count), let data = Data(base64Encoded: encoded),
+            data.base64EncodedString() == encoded, (4...65_536).contains(data.count), data.count % 4 == 0,
+            !resized || data.count / 4 == dimensions, width == nil || width == data.count / 4
+          else { throw MediaError.invalidResponse }
+          width = data.count / 4
+          ordered[i] = try data.withUnsafeBytes { bytes -> [Float] in
+            var result: [Float] = []
+            result.reserveCapacity(bytes.count / 4)
+            for offset in stride(from: 0, to: bytes.count, by: 4) {
+              let value = bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+              let coordinate = Float(bitPattern: UInt32(littleEndian: value))
+              guard coordinate.isFinite else { throw MediaError.invalidResponse }
+              result.append(coordinate)
+            }
+            return result
+          }
+        }
+        return EmbeddingBatchResult(
+          model: model, vectors: ordered.compactMap { $0 }, dimensions: width, aipay: receipt,
+          requestKeys: keys)
+      }
+    }
+
     /// One string and one float vector. Needs the ai.embeddings.create and wallet.charge scopes.
     public func create(
       model: String, input: String, encodingFormat: String? = nil, idempotencyKey: String? = nil,
-      replayKey: String? = nil, inputType: String? = nil
+      replayKey: String? = nil, inputType: String? = nil, provider: ProviderPrivacy? = nil
     ) async throws -> EmbeddingResult {
       guard !input.isEmpty, input.utf8.count <= 32_768, encodingFormat == nil || encodingFormat == "float",
         inputType == nil || inputType == "document" || inputType == "query"
       else { throw MediaError.invalidInput }
       var payload: [String: JSONValue] = ["model": .string(model), "input": .string(input)]
       payload["encoding_format"] = encodingFormat.map(JSONValue.string)
+      payload["provider"] = provider?.json
       payload["input_type"] = inputType.map(JSONValue.string)
       return try await core.postMedia(
         "/v1/embeddings", payload: payload, idempotencyKey: idempotencyKey, replayKey: replayKey, limit: 1_048_576
@@ -90,11 +194,13 @@ extension AIPayClient {
     /// Generates both keys by default. Save them with the payload for encrypted image recovery.
     public func generate(
       model: String, prompt: String, n: Int? = nil, aspectRatio: String? = nil, outputFormat: String? = nil,
-      idempotencyKey: String? = nil, replayKey: String? = nil
+      idempotencyKey: String? = nil, replayKey: String? = nil,
+      provider: ProviderPrivacy? = nil
     ) async throws -> ImageGenerationResult {
       guard !prompt.isEmpty, prompt.utf8.count <= 16_384, (1...10).contains(n ?? 1)
       else { throw MediaError.invalidInput }
       var payload: [String: JSONValue] = ["model": .string(model), "prompt": .string(prompt)]
+      payload["provider"] = provider?.json
       payload["n"] = n.map { .number(Double($0)) }
       payload["aspect_ratio"] = aspectRatio.map(JSONValue.string)
       payload["output_format"] = outputFormat.map(JSONValue.string)
@@ -157,6 +263,24 @@ public struct TranscriptionResult: Sendable {
   public let requestKeys: RequestKeys
   /// The complete response, including verbose segments and words when supplied.
   public let raw: JSONValue
+}
+
+/// Each vector corresponds to the input at the same index. A receipt-only replay has no vectors or width.
+public struct EmbeddingBatchResult: Sendable {
+  public let model: String
+  public let vectors: [[Float]]
+  public let dimensions: Int?
+  public let aipay: AIPayReceipt
+  public let requestKeys: RequestKeys
+}
+
+/// Vectors indexed by document, then chunk. A receipt-only replay has no documents or width.
+public struct EmbeddingGroupedResult: Sendable {
+  public let model: String
+  public let documents: [[[Float]]]
+  public let dimensions: Int?
+  public let aipay: AIPayReceipt
+  public let requestKeys: RequestKeys
 }
 
 public struct EmbeddingItem: Sendable {

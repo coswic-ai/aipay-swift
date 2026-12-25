@@ -5,10 +5,17 @@ import XCTest
 
 final class ModelsTests: XCTestCase {
   func testListParsesTheCatalogWithoutTheUsersToken() async throws {
-    let transport = MockTransport([{ jsonResponse(200, modelsJSON) }])
+    let quoted = modelsJSON.replacingOccurrences(
+      of: #""hard_max_output_tokens":4096"#,
+      with: #""hard_max_output_tokens":4096,"extra_output_tokens_reserved":8192,"image_input":{"input_tokens_reserved":100000,"maximum_images":8,"maximum_decoded_bytes_per_image":5242880,"reservation":"content_estimate","meter":"prompt_tokens","max_input_tokens_reserved":100000,"estimate":{"small_max_side_pixels":64,"small_image_tokens":175,"tile_side_pixels":2048,"tokens_per_tile":4262,"initial_multiplier":2}}"#)
+    let transport = MockTransport([{ jsonResponse(200, quoted) }])
     let models = try await makeClient(transport).models.list()
     XCTAssertEqual(models.map(\.id), ["fake/fake-mini", "fake/embed"])
     let chat = models[0]
+    XCTAssertEqual(chat.expirationDate, "2027-01-14")
+    XCTAssertEqual(chat.stopSellingAt, "2027-01-13T00:00:00.000Z")
+    XCTAssertNil(models[1].expirationDate)
+    XCTAssertNil(models[1].stopSellingAt)
     XCTAssertTrue(chat.isChat)
     XCTAssertTrue(chat.isAvailable)
     XCTAssertEqual(chat.ownedBy, "fake")
@@ -17,6 +24,18 @@ final class ModelsTests: XCTestCase {
     XCTAssertEqual(chat.pricing.markupBps, 1200)
     XCTAssertEqual(chat.defaultMaxOutputTokens, 1024)
     XCTAssertEqual(chat.hardMaxOutputTokens, 4096)
+    XCTAssertEqual(chat.extraOutputTokensReserved, 8192)
+    XCTAssertEqual(chat.imageInputReservationLimit, 100000)
+    XCTAssertEqual(chat.imageInputEstimate?.smallImageTokens, 175)
+    XCTAssertEqual(chat.imageInputEstimate?.tokensPerTile, 4262)
+    XCTAssertEqual(chat.imageInputEstimate?.initialMultiplier, 2)
+    XCTAssertNil(models[1].imageInputEstimate)
+    XCTAssertEqual(chat.capabilities?.supportsMessages, true)
+    XCTAssertEqual(chat.capabilities?.toolChoiceModes, ["auto", "function"])
+    XCTAssertEqual(chat.capabilities?.messagesToolChoiceModes, ["auto", "tool"])
+    XCTAssertNil(models[1].capabilities?.toolChoiceModes)
+    XCTAssertNil(models[1].capabilities?.messagesToolChoiceModes)
+    XCTAssertNotEqual(models[1].capabilities?.supportsMessages, true)
     XCTAssertEqual(chat.capabilities?.parameters.tools, true)
     XCTAssertEqual(chat.capabilities?.parameters.parallelToolCalls, false)
     XCTAssertEqual(chat.inputModalities, ["text", "image"])

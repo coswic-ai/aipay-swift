@@ -90,14 +90,14 @@ let completionJSON =
 
 let modelsJSON = #"""
   {"object":"list","data":[
-    {"id":"fake/fake-mini","object":"model","owned_by":"fake","aipay":{
+    {"id":"fake/fake-mini","object":"model","owned_by":"fake","expiration_date":"2027-01-14","aipay":{"stop_selling_at":"2027-01-13T00:00:00.000Z",
       "operation":"chat","availability":{"status":"available","checked_at":"2026-12-18T00:00:00Z"},
       "prices_per_million_uusd":{"in_tok":"150000","out_tok":"600000"},
       "pricing_policy":"reference_markup_v1","markup_bps":1200,
       "default_max_output_tokens":1024,"hard_max_output_tokens":4096,
       "currency":"USD","pricing_version":1,"effective_from":"2026-01-01T00:00:00Z",
       "input_modalities":["text","image"],"output_modalities":["text"],
-      "capabilities":{"inputs":["text","image"],"outputs":["text"],"parameters":{"tools":true,"tool_choice":true,"parallel_tool_calls":false,"response_format_json_object":true,"response_format_json_schema":false,"logprobs":false,"top_logprobs":false}}}},
+      "capabilities":{"tool_choice_modes":["auto","function"],"messages_api":{"tool_choice_modes":["auto","tool"],"endpoint":"/v1/messages","stream":true,"text_documents":true,"citations":"if_returned"},"inputs":["text","image"],"outputs":["text"],"parameters":{"tools":true,"tool_choice":true,"parallel_tool_calls":false,"response_format_json_object":true,"response_format_json_schema":false,"logprobs":false,"top_logprobs":false}}}},
     {"id":"fake/embed","object":"model","aipay":{"operation":"embeddings","availability":{"status":"unavailable","reason":"upstream_down"},"prices_per_million_uusd":{"in_tok":"20000"}}}
   ]}
   """#

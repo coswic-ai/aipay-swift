@@ -86,6 +86,27 @@ final class StreamTests: XCTestCase {
     XCTAssertEqual(finishReason, "tool_calls")
   }
 
+  func testRetainsActualLimitsAfterQuoteAndStreamLoss() async throws {
+    let transport = MockTransport { _, index in
+      if index == 0 {
+        return errorResponse(422, "budget_exceeded",
+          details: #"{"max_affordable_output_tokens":37}"#)
+      }
+      return sseResponse([sseBody(["[DONE]"])])
+    }
+    var params = basicParams
+    params.maxCompletionTokens = 8000
+    let response = try await makeClient(transport).chat.completions.stream(params)
+    let (_, error) = await collect(response)
+    let keys = try XCTUnwrap(requestKeysOf(try XCTUnwrap(error)))
+    XCTAssertEqual(keys.idempotencyKey, transport.requests[1].header("Idempotency-Key"))
+    XCTAssertNotEqual(keys.idempotencyKey, transport.requests[0].header("Idempotency-Key"))
+    XCTAssertEqual(keys.sentOutputLimits?.maxCompletionTokens, 37)
+    XCTAssertNil(keys.sentOutputLimits?.maxTokens)
+    XCTAssertEqual(response.requestKeys.sentOutputLimits, keys.sentOutputLimits)
+    XCTAssertEqual(transport.requests[1].json?["max_completion_tokens"]?.intValue, 37)
+  }
+
   func testDoneWithoutReceiptIsTruncated() async throws {
     let (stream, _) = try await stream {
       sseResponse([sseBody([chunkFrame(delta: #"{"content":"partial"}"#), "[DONE]"])])
@@ -95,6 +116,7 @@ final class StreamTests: XCTestCase {
     let truncated = try XCTUnwrap(error as? StreamTruncatedError)
     XCTAssertEqual(truncated.requestKeys, stream.requestKeys)
     XCTAssertEqual(requestKeysOf(truncated), stream.requestKeys)
+    XCTAssertEqual(truncated.requestKeys.sentOutputLimits, SentOutputLimits(maxTokens: nil, maxCompletionTokens: nil))
     XCTAssertNil(truncated.underlying)
   }
 

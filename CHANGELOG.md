@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0
+
+- Create and stream stateless Responses. Recover a receipt using the original request keys. Require a verified zero data retention route when needed.
+- Use `/v1/messages` with text, streaming, client tools and AI Pay receipts. Read each model’s supported tool choices for Chat and Messages before requiring a function.
+
+## 0.6.0
+
+- Choose Exa for text queries in `WebSearchOptions`. Set `maxCharacters` or `searchContextSize`. Check `webSearchEngines`, mode prices and result limits on the selected model.
+- Automatic search can send the query to Exa. Specify the native engine to keep it with the model provider.
+
+## 0.5.0
+
+- Add `createBatch` and `createGrouped`, model capability helpers, optional dimensions and ordered Float32 results. Existing single-vector calls are unchanged.
+- One request per batch. Results over 1 MiB replay only the original receipt.
+
 ## 0.4.0
 
 - Unsupported optional controls previously returned HTTP 400. The gateway now skips them and lists them in `aipay.ignored_parameters`. Set `provider.require_parameters=true` to restore HTTP 400.
