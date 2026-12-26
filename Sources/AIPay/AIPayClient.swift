@@ -298,11 +298,11 @@ final class ClientCore: Sendable {
       }
       if let budget = error as? BudgetExceededError, budget.reason != "full_input_reserve",
         options.shrinkOnBudgetExceeded, !shrunk,
-        let affordable = await affordableOutput(budget, model: params.model)
+        let affordable = await affordableOutput(budget, model: inferenceModel(params.model, tee: params.provider?.tee == true, chat: true))
       {
         var current = requestParams.maxTokens ?? requestParams.maxCompletionTokens
         if current == nil && budget.details["max_affordable_output_tokens"] == nil {
-          current = await defaultMaxTokens(model: params.model)
+          current = await defaultMaxTokens(model: inferenceModel(params.model, tee: params.provider?.tee == true, chat: true))
         }
         if affordable >= 1, affordable > Int64(params.reasoning?.maxTokens ?? 0),
           current == nil || affordable < Int64(current!), !Task.isCancelled {

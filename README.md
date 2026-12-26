@@ -105,7 +105,7 @@ for try await event in stream {
   case .delta(let text, _): print(text, terminator: "")
   case .receipt(_, let aipay, let finishReason): print("\ncharged:", aipay.costUUsd ?? "", finishReason ?? "")
   case .replay(let completion): print(completion.choices.first?.message.content ?? "")
-  default: break  // reasoning, audio, toolCalls, refusal, logprobs
+  default: break  // reasoning, audio, toolCalls, refusal, logprobs, annotations
   }
 }
 ```
@@ -116,7 +116,7 @@ for try await event in stream {
 
 ### Reasoning and media requests (0.2.0)
 
-For models with `aipay.image_generation.maximum_image_bytes` above 4 MiB, confirm that version 0.3.0 or later is available and installed before calling `images.generate`. A single image can use the entire 12 MiB decoded limit. A shorter response bills only delivered images. Save both request keys before retrying a lost response.
+For models with `aipay.image_generation.maximum_image_bytes` above 4 MiB, use Swift 0.4.0 or later for `images.generate`. A single image can use the entire 12 MiB decoded limit. A shorter response bills only delivered images. Save both request keys before retrying a lost response.
 
 If an older SDK fails to display a generated image because it exceeds 4 MiB, AI Pay has already charged for the image and keeps it encrypted for 15 minutes. Within 15 minutes of settlement, upgrade and resend the same request with the original Idempotency-Key and Replay-Key to retrieve it without another charge; after that only the receipt is returned.
 
@@ -177,7 +177,7 @@ Every network call goes through `AIPayHTTPTransport`; pass your own to `AIPayCli
 
 Live audio and webhooks.
 
-### Embed multiple texts (0.5.0)
+### Embed multiple texts (0.7.0)
 
 Choose an available `embeddings` model in `/v1/models` and use its ID as `model`.
 Ask for `ai.embeddings.create` and `wallet.charge`. Check `aipay.embedding.batch` for
@@ -247,7 +247,7 @@ videoParams.maxTokens = 128
 let clip = try await client.chat.completions.create(videoParams)
 ```
 
-## Native web search and usage details (0.3.0)
+## Native web search and usage details (0.4.0)
 
 Select an available model with `native` in `aipay.capabilities.web_search.engines` (or `engine` equal to `native` on older servers) for this example.
 Read `per_search_retail_usd` for the price of each search. Enable only on request.
@@ -280,7 +280,7 @@ and `usage.server_tool_use_details.web_search_requests`. Missing readings are un
 Older responses and replays may omit them. Never add the details to totals again.
 Use `usage.created` on receipt events and `usage.cachedTokens`, `usage.cacheWriteTokens`, `usage.reasoningTokens` and `usage.webSearchRequests` on both paths.
 
-### Choose a search engine (0.6.0)
+### Choose a search engine (0.7.0)
 
 Check `aipay.capabilities.web_search.engines` in `GET /v1/models`. With
 automatic selection, `mode`, `max_characters` or `search_context_size` require
@@ -362,6 +362,33 @@ A tiered request needs a server token quote for an automatic smaller retry.
 
 MIT — see `LICENSE`.
 
+## Require trusted execution (TEE)
+
+Check that version 0.9.0 or later is published and installed before using this feature.
+
+Use an available `:tee` model with `aipay.tee=true`. Check that variant’s
+price, limits and API support before making a billable request. For Chat
+Completions, Messages and Responses, send the exact variant ID or set
+`provider.tee=true` with the base ID. The receipt identifies the variant.
+If no eligible route is available, stop. Keep the restriction on retries.
+
+```swift
+let routes = try await client.models.list()
+if let route = routes.first(where: { $0.id.hasSuffix(":tee") && $0.tee == true && $0.isAvailable }) {
+  var params = ChatParams(model: route.id, messages: [.user("Hello")], maxTokens: 128)
+  params.provider = ProviderOptions(tee: true)
+  let result = try await client.chat.completions.create(params)
+  print(result.id)
+}
+```
+
+For Messages and Responses set `params.tee = true` alongside any `ProviderPrivacy` setting.
+
+TEE protects inference at the model provider. AI Pay and the model routing service
+still process plaintext, and this setting does not protect external tools or
+file processing. For zero retention also check `aipay.supports_zero_data_retention`
+on that variant and require `provider.zdr=true`.
+
 ## Require zero data retention
 
 Start with an authorized `client`. Check `aipay.supports_zero_data_retention`
@@ -388,9 +415,59 @@ The policy covers routine storage by inference providers. In-memory caching
 and legally required safety review may still apply. AI Pay keeps its own
 billing and replay records.
 
+## Decisions and Rerank
+
+Use `GET /v1/models` to find an available row with `aipay.operation` equal to `decisions` or `rerank`. Check the endpoint, current rate, `aipay.ranking.maximum_items`, `context_tokens` and accepted inputs before calling. If no row qualifies, skip the call. Both endpoints require `ai.chat.create` and `wallet.charge`. Check the published release notes before installing TypeScript 0.13.0+, Python, Swift or Kotlin 0.8.0+, or CLI 0.16.0+.
+
+For `POST /v1/decisions`, use `state` and a keyed `questions` object. Pick a type listed in `aipay.ranking.question_types`. The probability for a `predicate` or `noul` is in `answers[key].noul`. For `extract_number` read `answers[key].value`, which can be null. Handle refusal and `truncated` before using answers. When `fixed_question` is present use its exact `name`, `type` and `instructions`, including punctuation, and at least `minimum_words` in text. Words are separated by whitespace. Chinese text without spaces counts as one word.
+
+You can combine supported types. For example, send `{"color":{"type":"choice","instructions":"Cover color","criteria":{"blue":"Blue","red":"Red"}},"rating":{"type":"score","instructions":"Condition","criteria":["Worn","New"]}}` as `questions`. Read `answers.color.choice` and `answers.rating.score`. For multiple selections, first check that `multi_choice` is listed. A single choice does not imply multiple selections.
+
+Check `aipay.input_modalities`. When `image` is listed, check `aipay.ranking.image_inputs` for the input form that matches your questions. A model can support text extraction and image judgments separately. If the required form is missing, change models or split the questions.
+
+For judgments alone, choose a model listing `state`. Put a PNG or JPEG data URL in `state`, for example `[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,…"}}]`. With `judgment_assets` you can also supply a named asset and set `state` to `["photo"]`. For a PDF judgment, choose a model with `file` and use `[{"type":"file","file":{"filename":"invoice.pdf","file_data":"data:application/pdf;base64,…"}}]`. Replace the ellipsis with the encoded bytes.
+
+If any question extracts a value, put the image in named `assets`, for example `{"photo":{"type":"image","format":"png","data_base64":"…"}}`. Supply plain base64. For extraction alone check `extraction_assets`. You may omit `state` only for extraction alone with an asset. For mixed judgments and extraction check `mixed_assets` and keep `state`. Inline images or files in `state` with any extraction return 400 `extraction_requires_assets`. An unsupported image input returns 400 `unsupported_image_input`.
+
+On token-priced decisions the hold counts shared text again for each question, plus the question itself and a safety margin. Media reserves the full context per question. Billed output gets a separate allowance. The final charge uses measured usage up to the hold. A per-request model reserves one request.
+
+For `POST /v1/rerank` send `query` and `documents`. The optional `top_n` limits the number of results. Each `results` item includes the zero-based original `index`, `relevance_score` and document. All submitted documents count toward the cost. Check `aipay.ranking.billing` for `total_tokens` or `search_units`. A search unit can cover many documents. A request can use multiple units.
+
+Use `index` to match each result to your input. AI Pay returns your original document. On input errors check `error.details.reason` and `charged_uusd`. With zero charged, correct the input using `supported_types`, `maximum_items`, or `document_index` and `maximum_bytes`. The index starts at zero. Length is measured in UTF-8 bytes after Unicode expansion. Shorten the query or document. Reducing `top_n` does not shorten the input.
+
+Both endpoints accept up to 8 MiB of JSON. Above 320 KiB include `Content-Length` or expect 411. A 402 indicates insufficient funds. For 422 `budget_exceeded` inspect `details.which` to identify the exhausted budget.
+
+The following examples assume a signed-in AI Pay client. Each example makes up to two paid calls. The first asks whether a notebook is blue. The second finds which document matches “blue”.
+
+```swift
+let rows = try await client.models.list()
+if let judge = rows.first(where: {
+  $0.isAvailable && $0.operation == "decisions" &&
+    $0.ranking?.questionTypes?.contains("predicate") == true && $0.ranking?.fixedQuestion == nil
+}) {
+  let answer = try await client.decisions.create(DecisionsParams(
+    model: judge.id, state: "The notebook is blue.",
+    questions: ["blue": ["type": "predicate", "instructions": "Is it blue?"]]))
+  if let cost = answer.aipay.costUUsd { print(cost) }
+  if answer.truncated != true, let p = answer.answers?["blue"]?["noul"]?.doubleValue { print(p) }
+}
+if let sorter = rows.first(where: {
+  $0.isAvailable && $0.operation == "rerank" && ($0.ranking?.maximumItems ?? 0) >= 2
+}) {
+  let reply = try await client.rerank.create(RerankParams(
+    model: sorter.id, query: "blue", documents: ["red", "blue"], topN: 1))
+  if let cost = reply.aipay.costUUsd { print(cost) }
+  if let index = reply.results?.first?.index { print(index) }
+}
+```
+
+Each endpoint returns JSON. Read the receipt in `aipay`. `cost_uusd` is an integer string in millionths of a US dollar. Decisions use `request` or `input_tokens`, with cached input and paid output as listed. Never multiply by `usage.passes`. Raw requests require `Idempotency-Key`. To recover answers after a disconnect, provide `Replay-Key` on the first call. Securely save the original body and both keys before sending. Reuse all three unchanged. Adding a replay key later retrieves only a receipt. A fresh SDK call can generate a new key and incur another charge. Save results immediately. Encrypted replay is limited to 512 KiB and can expire. A replay with `object` set to `aipay.receipt` and `aipay.receipt_only` contains only the receipt.
+
+Use `aipay test --decisions` or `aipay test --rerank` for a paid CLI check. Add `--model` with a current ID and `--zdr` when zero data retention is required. No eligible row means no inference. AI Pay uses an app-scoped upstream identity. Caller-supplied `user`, `session_id` and `trace` are not forwarded.
+
 ## OpenAI Responses
 
-Check that the published SDK version is 0.7.0 or later and that its release notes include Responses.
+Use Swift 0.7.0 or later for Responses.
 
 Use `POST /v1/responses` with a signed-in AI Pay client authorized for `ai.chat.create` and `wallet.charge`. This example makes one paid request. Choose a model after checking availability, price and `aipay.capabilities.responses_api.endpoint` in `GET /v1/models`. The service is stateless. Send the conversation again as input and leave `previous_response_id` unset.
 
@@ -421,7 +498,7 @@ The receipt lists these local fields in `aipay.ignored_parameters` when supplied
 
 ## Anthropic Messages
 
-For AI Pay Messages and per-value tool choices, use TypeScript 0.12.0+, Python, Swift or Kotlin 0.7.0+, or CLI 0.15.0+. Check that the required version is published before installing. These versions do not apply when using the official Anthropic SDK directly.
+Use Swift 0.7.0 or later for AI Pay Messages and per-value tool choices. The official Anthropic SDK has its own version numbers.
 
 To choose a function, check `model.capabilities?.toolChoiceModes` for Chat and `model.capabilities?.messagesToolChoiceModes` for Messages. With `tools`, look for `required` (Chat) or `any` (Messages) to require a tool, and `function` (Chat) or `tool` (Messages) for a named function. With tools, omitting the choice and specifying auto both let the model decide. An absent list gives no per-value information.
 

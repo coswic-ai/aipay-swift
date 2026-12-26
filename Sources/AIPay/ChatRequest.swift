@@ -359,15 +359,23 @@ public struct ProviderOptions: Sendable, Equatable, Encodable {
   /// Only "deny" is accepted. This excludes training independently of ZDR.
   public var dataCollection: String?
 
-  public init(requireParameters: Bool? = nil, zdr: Bool? = nil, dataCollection: String? = nil) {
+  /// Set true to select the separately priced :tee variant. ZDR is independent.
+  public var tee: Bool?
+
+  public init(
+    requireParameters: Bool? = nil, zdr: Bool? = nil, dataCollection: String? = nil,
+    tee: Bool? = nil
+  ) {
     self.requireParameters = requireParameters
     self.zdr = zdr
     self.dataCollection = dataCollection
+    self.tee = tee
   }
   enum CodingKeys: String, CodingKey {
     case requireParameters = "require_parameters"
     case zdr
     case dataCollection = "data_collection"
+    case tee
   }
 }
 
@@ -385,6 +393,19 @@ public enum ProviderPrivacy: Sendable, Equatable {
       return ["zdr": .bool(true), "data_collection": .string("deny")]
     }
   }
+}
+
+/// Resolve only for price lookups and response identity. The original payload is kept for replay.
+func inferenceModel(_ model: String, tee: Bool, chat: Bool = false) -> String {
+  let id = chat && model.hasSuffix(":online") ? String(model.dropLast(7)) : model
+  return tee && !id.hasSuffix(":tee") ? id + ":tee" : id
+}
+
+func inferenceProvider(_ privacy: ProviderPrivacy?, tee: Bool) -> JSONValue? {
+  guard tee else { return privacy?.json }
+  var values = privacy?.json.objectValue ?? [:]
+  values["tee"] = .bool(true)
+  return .object(values)
 }
 
 public struct PredictionOptions: Sendable, Equatable, Encodable {

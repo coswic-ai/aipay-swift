@@ -139,6 +139,8 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
   public let upstreamZeroDataRetention: Bool?
   /// True when this priced model can currently enforce provider.zdr.
   public let supportsZeroDataRetention: Bool?
+  /// True for the separately priced :tee variant.
+  public let tee: Bool?
   public let raw: JSONValue
 
   /// Announced upstream retirement date (YYYY-MM-DD, UTC).
@@ -224,6 +226,7 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
     upstreamQuantization = a["upstream_quantization"]?.stringArray
     upstreamZeroDataRetention = a["upstream_zero_data_retention"]?.boolValue
     supportsZeroDataRetention = a["supports_zero_data_retention"]?.boolValue
+    tee = a["tee"]?.boolValue
     raw = json
   }
 }

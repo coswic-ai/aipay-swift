@@ -72,6 +72,31 @@ private func events(_ frames: [String]) -> MockTransport {
 }
 
 final class ResponsesTests: XCTestCase {
+  func testTeeKeepsRetentionAndOnlyAcceptsVariantReceipt() async throws {
+    let variant = "vendor/model:tee"
+    var request = params()
+    request.provider = .zeroDataRetentionAndDenyCollection
+    request.tee = true
+    for id in ["vendor/model", variant] {
+      request.model = id
+      let http = MockTransport([{ jsonResponse(200, original.replacingOccurrences(of: "vendor/model", with: variant)) }])
+      let value = try await makeClient(http).responses.create(request)
+      XCTAssertEqual(value.model, variant)
+      let body = try XCTUnwrap(http.requests.first?.body.flatMap(JSONValue.parse))
+      XCTAssertEqual(body["model"]?.stringValue, id)
+      XCTAssertEqual(body["provider"], ["tee":true, "zdr":true, "data_collection":"deny"])
+    }
+    request.model = "vendor/model"
+    let http = MockTransport([{ jsonResponse(200, original) }])
+    do {
+      _ = try await makeClient(http).responses.create(request)
+      XCTFail("Unexpected ordinary receipt for a TEE request")
+    } catch {
+      XCTAssertEqual(http.requests.count, 1)
+    }
+    XCTAssertEqual(inferenceModel(variant + ":online", tee: true, chat: true), variant)
+  }
+
   func testWire() async throws {
     let http = MockTransport([{ jsonResponse(200, original) }])
     let value = try await makeClient(http, options: .init(autoReplayKey: true)).responses.create(params())

@@ -562,7 +562,7 @@ final class ClientTests: XCTestCase {
     }
     var params = basicParams
     params.maxCompletionTokens = 8000
-    params.provider = ProviderOptions(requireParameters: false, zdr: true, dataCollection: "deny")
+    params.provider = ProviderOptions(requireParameters: false, zdr: true, dataCollection: "deny", tee: true)
     params.verbosity = "low"
     params.user = "unit"
     params.metadata = ["sample": "one"]
@@ -582,6 +582,7 @@ final class ClientTests: XCTestCase {
     XCTAssertNil(body["max_tokens"])
     XCTAssertEqual(body["provider"]?["require_parameters"], false)
     XCTAssertEqual(body["provider"]?["zdr"], true)
+    XCTAssertEqual(body["provider"]?["tee"], true)
     XCTAssertEqual(body["provider"]?["data_collection"], "deny")
     XCTAssertEqual(body["verbosity"], "low")
     XCTAssertEqual(body["metadata"]?["sample"], "one")

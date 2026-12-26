@@ -17,6 +17,8 @@ public struct MessagesParams: Sendable {
   public var outputConfig: JSONValue?
   public var metadata: JSONValue?
   public var provider: ProviderPrivacy?
+  /// Select the separately priced :tee variant alongside any provider restrictions.
+  public var tee: Bool = false
   public var idempotencyKey: String?
   public var replayKey: String?
 
@@ -42,7 +44,7 @@ public struct MessagesParams: Sendable {
     body["stop_sequences"] = stopSequences.map { .array($0.map(JSONValue.string)) }
     body["output_config"] = outputConfig
     body["metadata"] = metadata
-    body["provider"] = provider?.json
+    body["provider"] = inferenceProvider(provider, tee: tee)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     return try encoder.encode(body)
@@ -255,7 +257,7 @@ extension AIPayClient {
 
     private func send(_ params: MessagesParams, stream: Bool) async throws -> MessagesStream {
       let reply = try await core.sendGeneration(
-        .messages, body: params.body(stream: stream), model: params.model, stream: stream,
+        .messages, body: params.body(stream: stream), model: inferenceModel(params.model, tee: params.tee), stream: stream,
         idempotencyKey: params.idempotencyKey, replayKey: params.replayKey,
         limits: SentOutputLimits(maxTokens: params.maxTokens, maxCompletionTokens: nil)
       ) { try MessagesResponse($0, keys: $1) }

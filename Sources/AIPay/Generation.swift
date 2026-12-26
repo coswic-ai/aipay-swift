@@ -13,6 +13,8 @@ func generationReceipt(_ json: JSONValue?) -> AIPayReceipt? {
 enum GenerationEndpoint: String, Sendable {
   case messages = "/v1/messages"
   case responses = "/v1/responses"
+  case decisions = "/v1/decisions"
+  case rerank = "/v1/rerank"
 }
 
 enum GenerationReply<Value: Sendable>: Sendable {

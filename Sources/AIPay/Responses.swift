@@ -18,6 +18,8 @@ public struct ResponsesParams: Sendable {
   public var frequencyPenalty: Double?
   public var presencePenalty: Double?
   public var provider: ProviderPrivacy?
+  /// Select the separately priced :tee variant alongside any provider restrictions.
+  public var tee: Bool = false
   public var serviceTier: String?
   public var metadata: JSONValue?
   public var reasoning: JSONValue?
@@ -74,7 +76,7 @@ public struct ResponsesParams: Sendable {
     body["stop"] = stop
     body["frequency_penalty"] = frequencyPenalty.map(JSONValue.number)
     body["presence_penalty"] = presencePenalty.map(JSONValue.number)
-    body["provider"] = provider?.json
+    body["provider"] = inferenceProvider(provider, tee: tee)
     body["service_tier"] = serviceTier.map(JSONValue.string)
     body["metadata"] = metadata
     body["reasoning"] = reasoning
@@ -304,15 +306,15 @@ extension AIPayClient {
 
     private func send(_ params: ResponsesParams, stream: Bool) async throws -> ResponsesStream {
       let reply = try await core.sendGeneration(
-        .responses, body: params.body(stream: stream), model: params.model, stream: stream,
+        .responses, body: params.body(stream: stream), model: inferenceModel(params.model, tee: params.tee), stream: stream,
         idempotencyKey: params.idempotencyKey, replayKey: params.replayKey,
         limits: SentOutputLimits(maxTokens: nil, maxCompletionTokens: nil, maxOutputTokens: params.maxOutputTokens)
       ) { try ResponsesResponse($0, keys: $1) }
       switch reply {
       case .events(let body, let keys):
-        return ResponsesStream(requestKeys: keys, model: params.model, body: body, replay: nil)
+        return ResponsesStream(requestKeys: keys, model: inferenceModel(params.model, tee: params.tee), body: body, replay: nil)
       case .document(let value):
-        return ResponsesStream(requestKeys: value.requestKeys, model: params.model, body: nil, replay: value)
+        return ResponsesStream(requestKeys: value.requestKeys, model: inferenceModel(params.model, tee: params.tee), body: nil, replay: value)
       }
     }
   }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+- Select a separately priced `:tee` variant for Chat Completions, Messages or Responses, check its catalog flag and verify receipts against the variant. Zero retention remains independent.
+
+## 0.8.0
+
+- Send structured questions and value extractions with `client.decisions.create` and score documents with `client.rerank.create`. Inspect the model’s ranking limits and handle receipt-only retries.
+
 ## 0.7.0
 
 - Create and stream stateless Responses. Recover a receipt using the original request keys. Require a verified zero data retention route when needed.
@@ -7,10 +15,14 @@
 
 ## 0.6.0
 
+Included in Swift 0.7.0. There was no separate 0.6.0 release.
+
 - Choose Exa for text queries in `WebSearchOptions`. Set `maxCharacters` or `searchContextSize`. Check `webSearchEngines`, mode prices and result limits on the selected model.
 - Automatic search can send the query to Exa. Specify the native engine to keep it with the model provider.
 
 ## 0.5.0
+
+Included in Swift 0.7.0. There was no separate 0.5.0 release.
 
 - Add `createBatch` and `createGrouped`, model capability helpers, optional dimensions and ordered Float32 results. Existing single-vector calls are unchanged.
 - One request per batch. Results over 1 MiB replay only the original receipt.
@@ -26,6 +38,8 @@
 - Use the server's token quote on 422, including zero, and preserve caller options on a single smaller retry.
 
 ## 0.3.0
+
+Included in Swift 0.4.0. There was no separate 0.3.0 release.
 
 - Breaking for exhaustive switches: handle the new `ChatStreamEvent.annotations` and `ChatContentPart.videoURL` cases.
 - Add web search with `ChatParams.webSearch` (`WebSearchOptions`) or the legacy `ChatParams.plugins` (`WebSearchPlugin`). Read `webSearchMaxUses`, `webSearchPriceUSD` and `samplingParameters` from the model list.
