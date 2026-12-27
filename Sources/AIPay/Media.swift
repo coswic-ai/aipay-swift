@@ -1,12 +1,13 @@
 import Foundation
 
 extension AIPayClient {
-  public var audio: Audio { Audio(transcriptions: Transcriptions(core: core)) }
+  public var audio: Audio { Audio(transcriptions: Transcriptions(core: core), speech: Speech(core: core)) }
   public var embeddings: Embeddings { Embeddings(core: core) }
   public var images: Images { Images(core: core) }
 
   public struct Audio: Sendable {
     public let transcriptions: Transcriptions
+    public let speech: Speech
   }
 
   public struct Transcriptions: Sendable {
@@ -331,6 +332,20 @@ private func validBase64(_ value: String, maximum: Int) -> Bool {
 }
 
 extension ClientCore {
+  func sendMedia(_ path: String, body: Data, keys: RequestKeys) async throws -> AIPayHTTPResponse {
+    let id = keys.idempotencyKey
+    let replayKey = keys.replayKey
+    do {
+      let token = try await tokenProvider.accessToken()
+      try Task.checkCancellation()
+      var headers = ["Authorization": "Bearer \(token)", "Content-Type": "application/json", "Idempotency-Key": id]
+      headers["Replay-Key"] = replayKey
+      return try await transport.send(AIPayHTTPRequest(method: "POST", url: url(path), headers: headers, body: body))
+    } catch {
+      throw attachingRequestKeys(error, keys)
+    }
+  }
+
   /// Exactly one POST. The API can have settled a request even when reading its body fails.
   fileprivate func postMedia<T: Sendable>(
     _ path: String, payload: [String: JSONValue], idempotencyKey: String?, replayKey: String?,
@@ -348,16 +363,7 @@ extension ClientCore {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     let body = try encoder.encode(payload)
-    let response: AIPayHTTPResponse
-    do {
-      let token = try await tokenProvider.accessToken()
-      try Task.checkCancellation()
-      var headers = ["Authorization": "Bearer \(token)", "Content-Type": "application/json", "Idempotency-Key": id]
-      headers["Replay-Key"] = replayKey
-      response = try await transport.send(AIPayHTTPRequest(method: "POST", url: url(path), headers: headers, body: body))
-    } catch {
-      throw attachingRequestKeys(error, keys)
-    }
+    let response = try await sendMedia(path, body: body, keys: keys)
     guard (200..<300).contains(response.status) else {
       let data = try? await response.collectBody(limit: limit)
       throw errorFromEnvelope(status: response.status, body: data.flatMap(JSONValue.parse), requestKeys: keys)

@@ -1,0 +1,255 @@
+import Foundation
+
+#if canImport(CryptoKit)
+  import CryptoKit
+#endif
+
+/// Choose one exact output from ModelInfo.video. Duration is in seconds.
+public struct VideoParams: Sendable {
+  public var model: String
+  public var prompt: String
+  public var duration: Int
+  public var aspectRatio: String
+  public var resolution: String
+  public var quality: String?
+  public var generateAudio: Bool?
+  public var seed: Int?
+  public var task: String?
+  /// Downloadable jobs support .denyCollection only.
+  public var provider: ProviderPrivacy?
+  public var idempotencyKey: String?
+
+  public init(model: String, prompt: String, duration: Int, aspectRatio: String, resolution: String)
+  {
+    self.model = model
+    self.prompt = prompt
+    self.duration = duration
+    self.aspectRatio = aspectRatio
+    self.resolution = resolution
+  }
+
+  func body() throws -> Data {
+    guard (1...600).contains(duration), provider == nil || provider == .denyCollection,
+      (seed ?? 0).magnitude <= 9_007_199_254_740_991
+    else { throw MediaError.invalidInput }
+    var body: [String: JSONValue] = [
+      "model": .string(model), "prompt": .string(prompt),
+      "duration": .number(Double(duration)), "aspect_ratio": .string(aspectRatio),
+      "resolution": .string(resolution),
+    ]
+    body["quality"] = quality.map(JSONValue.string)
+    body["generate_audio"] = generateAudio.map(JSONValue.bool)
+    body["seed"] = seed.map { .number(Double($0)) }
+    body["task"] = task.map(JSONValue.string)
+    body["provider"] = provider?.json
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(body)
+  }
+}
+
+public struct VideoInfo: Sendable, Equatable {
+  public struct Output: Sendable, Equatable {
+    public let raw: JSONValue
+    public var resolution: String? { raw["resolution"]?.stringValue }
+    public var quality: String? { raw["quality"]?.stringValue }
+    public var generateAudio: Bool? { raw["generate_audio"]?.boolValue }
+    public var priceKey: String? { raw["price_key"]?.stringValue }
+    public var retailPerMillionUUsd: String? { raw["retail_per_million_uusd"]?.stringValue }
+  }
+  public let raw: JSONValue
+  public var maximumPromptBytes: Int? { raw["maximum_prompt_bytes"]?.intValue }
+  public var maximumMediaBytes: Int? { raw["maximum_media_bytes"]?.intValue }
+  public var supportedDurations: [Int] {
+    raw["supported_durations"]?.arrayValue?.compactMap(\.intValue) ?? []
+  }
+  public var supportedAspectRatios: [String] { raw["supported_aspect_ratios"]?.stringArray ?? [] }
+  public var seed: Bool? { raw["seed"]?.boolValue }
+  public var generateAudioParameter: Bool? { raw["generate_audio_parameter"]?.boolValue }
+  public var outputs: [Output] { raw["outputs"]?.arrayValue?.map { Output(raw: $0) } ?? [] }
+}
+
+extension ModelInfo {
+  public var video: VideoInfo? {
+    guard let value = raw["aipay"]?["video"], value.objectValue != nil else { return nil }
+    return VideoInfo(raw: value)
+  }
+}
+
+public enum VideoStatus: String, Sendable {
+  case pending
+  case inProgress = "in_progress"
+  case completed, failed, cancelled, expired
+}
+
+public struct VideoJob: Sendable, Identifiable {
+  public let id: String
+  public let status: VideoStatus
+  public let model: String
+  public let aipay: AIPayReceipt
+  public let requestKeys: RequestKeys?
+  public let raw: JSONValue
+  public var progress: Double? { raw["progress"]?.doubleValue }
+  public var expiresAt: Int? { raw["expires_at"]?.intValue }
+  public var durationMs: Int? { raw["duration_ms"]?.intValue }
+  public var contentLength: Int? { raw["content_length"]?.intValue }
+  public var sha256: String? { raw["sha256"]?.stringValue }
+}
+
+private func validVideoId(_ id: String) -> Bool {
+  id.utf8.count == 36 && UUID(uuidString: id)?.uuidString.lowercased() == id
+}
+
+private func checkVideoResponse(_ response: AIPayHTTPResponse, _ keys: RequestKeys?) async throws {
+  if !(200..<300).contains(response.status) {
+    let data = try? await response.collectBody(limit: 2 * 1024 * 1024)
+    throw errorFromEnvelope(
+      status: response.status, body: data.flatMap(JSONValue.parse), requestKeys: keys)
+  }
+}
+
+private func decodeVideo(
+  _ response: AIPayHTTPResponse, keys: RequestKeys? = nil,
+  model: String? = nil, id: String? = nil
+) async throws -> VideoJob {
+  try await checkVideoResponse(response, keys)
+  do {
+    let data = try await response.collectBody(limit: 2 * 1024 * 1024)
+    guard let value = JSONValue.parse(data), value["object"]?.stringValue == "video",
+      let jobId = value["id"]?.stringValue, validVideoId(jobId), id == nil || jobId == id,
+      let name = value["model"]?.stringValue, !name.isEmpty, model == nil || model == name,
+      let text = value["status"]?.stringValue, let status = VideoStatus(rawValue: text),
+      (value["created_at"]?.intValue ?? 0) > 0, value["polling_url"]?.stringValue != nil,
+      let progress = value["progress"],
+      progress == .null || (0...100).contains(progress.doubleValue ?? -1),
+      let block = value["aipay"], block["operation"]?.stringValue == "ai_video_generation",
+      block["usage_event_id"]?.stringValue == jobId,
+      block["request_id"]?.stringValue?.isEmpty == false
+    else { throw MediaError.invalidResponse }
+    let receipt = AIPayReceipt(json: block)
+    if status == .completed || block["cost_uusd"] != nil {
+      guard let cost = receipt.costUUsd, isDigits(cost), receipt.currency == "USD" else {
+        throw MediaError.invalidResponse
+      }
+    }
+    if status == .completed {
+      guard receipt.costUUsd?.contains(where: { $0 != "0" }) == true,
+        value["expires_at"] == nil || (value["expires_at"]?.intValue ?? 0) > 0,
+        value["duration_ms"] == nil || (value["duration_ms"]?.intValue ?? 0) > 0,
+        value["content_type"]?.stringValue == "video/mp4",
+        (1...(512 * 1024 * 1024)).contains(value["content_length"]?.intValue ?? 0),
+        value["unsigned_urls"]?.stringArray?.count == 1,
+        let digest = value["sha256"]?.stringValue, digest.utf8.count == 64,
+        digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+      else { throw MediaError.invalidResponse }
+    }
+    return VideoJob(
+      id: jobId, status: status, model: name, aipay: receipt, requestKeys: keys, raw: value)
+  } catch {
+    throw AIPayTransportError(
+      phase: .response, status: response.status, underlying: error, requestKeys: keys)
+  }
+}
+
+private func digestOfVideo(_ bytes: Data) -> String {
+  #if canImport(CryptoKit)
+    let hash = CryptoKit.SHA256.hash(data: bytes)
+  #else
+    let hash = SHA256.hash(Array(bytes))
+  #endif
+  return hash.map { String(format: "%02x", $0) }.joined()
+}
+
+extension AIPayClient {
+  public var videos: Videos { Videos(core: core) }
+
+  public struct Videos: Sendable {
+    let core: ClientCore
+
+    /// Submit once. Save the idempotency key to recover the same job if the connection fails.
+    public func create(_ params: VideoParams) async throws -> VideoJob {
+      try core.checkBaseURL()
+      let key = params.idempotencyKey ?? AIPayCrypto.randomUUID()
+      guard (1...200).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) })
+      else { throw MediaError.invalidKeys }
+      let keys = RequestKeys(idempotencyKey: key, replayKey: nil)
+      let response = try await core.sendMedia("/v1/videos", body: params.body(), keys: keys)
+      return try await decodeVideo(response, keys: keys, model: params.model)
+    }
+
+    private func get(_ id: String, content: Bool) async throws -> AIPayHTTPResponse {
+      try core.checkBaseURL()
+      guard validVideoId(id) else { throw MediaError.invalidInput }
+      let token = try await core.tokenProvider.accessToken()
+      try Task.checkCancellation()
+      let path = "/v1/videos/\(id)" + (content ? "/content" : "")
+      return try await core.transport.send(
+        AIPayHTTPRequest(
+          method: "GET", url: core.url(path),
+          headers: [
+            "Authorization": "Bearer \(token)",
+            "Accept": content ? "video/mp4" : "application/json",
+            "Accept-Encoding": "identity",
+          ]))
+    }
+
+    public func retrieve(_ id: String) async throws -> VideoJob {
+      try await decodeVideo(get(id, content: false), id: id)
+    }
+
+    private func read(_ job: VideoJob, write: (Data) throws -> Void) async throws {
+      guard job.status == .completed, let size = job.contentLength else {
+        throw MediaError.invalidInput
+      }
+      let response = try await get(job.id, content: true)
+      try await checkVideoResponse(response, nil)
+      guard response.status == 200,
+        response.header("content-type")?.lowercased().split(separator: ";").first == "video/mp4",
+        (response.header("content-length") ?? String(size)) == String(size),
+        (response.header("content-encoding") ?? "identity").lowercased() == "identity"
+      else { throw MediaError.invalidResponse }
+      var bytes = 0
+      for try await block in response.body {
+        try Task.checkCancellation()
+        guard block.count <= size - bytes else { throw MediaError.invalidResponse }
+        try write(block)
+        bytes += block.count
+      }
+      guard bytes == size else { throw MediaError.invalidResponse }
+    }
+
+    public func download(_ id: String) async throws -> Data {
+      try await download(retrieve(id))
+    }
+
+    public func download(_ job: VideoJob) async throws -> Data {
+      var data = Data()
+      try await read(job) { data.append($0) }
+      guard digestOfVideo(data) == job.sha256 else { throw MediaError.invalidResponse }
+      return data
+    }
+
+    /// Save next to the destination. Install the file only after it matches the receipt.
+    /// This method never replaces an existing destination.
+    public func download(_ job: VideoJob, to destination: URL) async throws {
+      guard destination.isFileURL else { throw MediaError.invalidInput }
+      let temporary = destination.deletingLastPathComponent().appendingPathComponent(
+        AIPayCrypto.randomUUID())
+      try Data().write(to: temporary, options: .withoutOverwriting)
+      defer { try? FileManager.default.removeItem(at: temporary) }
+      let file = try FileHandle(forWritingTo: temporary)
+      do {
+        try await read(job) { try file.write(contentsOf: $0) }
+        try file.close()
+      } catch {
+        try? file.close()
+        throw error
+      }
+      try Task.checkCancellation()
+      let data = try Data(contentsOf: temporary, options: .mappedIfSafe)
+      guard digestOfVideo(data) == job.sha256 else { throw MediaError.invalidResponse }
+      try Task.checkCancellation()
+      try FileManager.default.moveItem(at: temporary, to: destination)
+    }
+  }
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.0
+
+- Add `client.videos.create`, `retrieve` and `download` for asynchronous video jobs, model-specific prices and verified MP4 downloads.
+
+## 0.10.0
+
+- Add `client.audio.speech.create` with model capabilities, binary audio, settlement receipt and explicit receipt-only replay.
+
 ## 0.9.0
 
 - Select a separately priced `:tee` variant for Chat Completions, Messages or Responses, check its catalog flag and verify receipts against the variant. Zero retention remains independent.

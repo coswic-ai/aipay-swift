@@ -362,6 +362,107 @@ A tiered request needs a server token quote for an automatic smaller retry.
 
 MIT — see `LICENSE`.
 
+## Generate a video
+
+Check that Swift 0.11.0+ is published and installed. Use a signed-in client with
+`ai.chat.create` and `wallet.charge`. Choose an available `aipay.operation=video`
+row from `GET /v1/models`. Pick a duration in seconds, an aspect ratio and
+one entry in `aipay.video.outputs`. Review the exact price with the user.
+Divide `retail_per_million_uusd` by 1,000,000,000 for USD per second. A
+video job retains the output upstream for download and cannot use ZDR.
+Disclose that the video is AI-generated.
+
+Set `seconds` to an integer and `ratio` to a listed string. Use `modelId`, `priceKey` and `requestKey`
+for the chosen model ID, output price key and a fresh UUID string saved
+before this single paid submission.
+
+```swift
+let rows = try await client.models.list()
+if let row = rows.first(where: { $0.id == modelId && $0.isAvailable && $0.operation == "video" }),
+   let video = row.video, video.supportedDurations.contains(seconds),
+   video.supportedAspectRatios.contains(ratio),
+   let output = video.outputs.first(where: { $0.priceKey == priceKey }),
+   let resolution = output.resolution, let sound = output.generateAudio {
+  var params = VideoParams(model: modelId, prompt: "A paper boat on a quiet lake",
+    duration: seconds, aspectRatio: ratio, resolution: resolution)
+  params.quality = output.quality
+  params.generateAudio = sound
+  params.idempotencyKey = requestKey
+  let submitted = try await client.videos.create(params)
+  print(submitted.id, submitted.status.rawValue)
+}
+```
+
+Save the returned `id` as `jobId`. If the response is lost, use the
+same account, app, request and idempotency key. A new key can charge again.
+Download the MP4 as soon as the job is `completed`. If `expires_at` is present,
+it is the deadline in Unix seconds. The file may expire even without that field.
+HTTP 410 `video_expired` means the file is gone. The measured `duration_ms` can
+be absent on a fragmented MP4. A known duration below 90% of the requested
+length is not charged. A delivered video costs the requested number of seconds
+even if the file runs longer. Checking or downloading never submits another job.
+
+```swift
+let job = try await client.videos.retrieve(jobId)
+print(job.status.rawValue)
+if let cost = job.aipay.costUUsd { print(cost) }
+if job.status == .completed {
+  let mp4 = try await client.videos.download(job)
+  print(mp4.count)
+}
+```
+
+Poll `pending` or `in_progress` with a delay. Honor `Retry-After`.
+Stop on `failed`, `cancelled` or `expired`. Check the receipt in every final
+state. A missing cost is still unconfirmed. Keep tokens on the configured
+AI Pay origin. For large files, call `try await client.videos.download(job, to: destination)` with a new local file URL. This verifies the MP4 before moving it into place.
+
+## Text to speech
+
+Check that Swift 0.10.0+ is published and installed. Choose an available
+`aipay.operation=speech` row in `GET /v1/models`. Review its price and
+`aipay.speech` for supported formats, input limits, voices and speeds. Obtain
+`ai.chat.create` and `wallet.charge` consent. Tell listeners the voice is
+AI-generated. Do not impersonate people or present the result as real speech.
+
+Read `response_bytes_per_second` from `aipay.speech` for your format.
+Use the smaller of `maximum_input_bytes` minus instruction bytes and
+`floor(maximum_response_bytes * 8 * speed / response_bytes_per_second[response_format])`.
+Count UTF-8 bytes. The defaults are `pcm` and speed 1. Split the text if
+`details.maximum_input_bytes` reports a lower limit on HTTP 400.
+
+Keep at most two speech requests active per authorization, including short
+ones. They share capacity with large chat and embedding requests. For a
+capacity refusal (429 or 503), wait for `Retry-After` and use the same key.
+Completed audio is billed even if you disconnect. AI Pay does not store
+audio. `Replay-Key` cannot recover it. A new generation is a new charge.
+
+Set `modelId` to the chosen ID. Generate and persist a fresh UUID string
+`requestKey` for this paid request before sending it with your signed-in client.
+
+```swift
+let rows = try await client.models.list()
+if let row = rows.first(where: {
+  $0.id == modelId && $0.isAvailable && $0.operation == "speech" &&
+  $0.speech?.responseFormats?.contains("pcm") == true
+}) {
+  var params = SpeechParams(model: row.id, input: "AI voice test.")
+  params.idempotencyKey = requestKey
+  let result = try await client.audio.speech.create(params)
+  if let cost = result.aipay.costUUsd { print(cost) }
+  if let audio = result.audio, let hz = result.sampleRateHz {
+    // Save the Data and sample rate together.
+    print(audio.count, hz)
+  }
+}
+```
+
+The default format is raw mono PCM (signed, 16-bit little-endian).
+Save the first audio and its sample rate. The example prints only metadata.
+A settled duplicate with the same body and `Idempotency-Key` returns the
+receipt without audio. Check the charge in millionths of a US dollar.
+Do not automatically retry an unknown result. A new key can charge again.
+
 ## Require trusted execution (TEE)
 
 Check that version 0.9.0 or later is published and installed before using this feature.
