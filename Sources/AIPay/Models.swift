@@ -236,6 +236,16 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
   }
 }
 
+/// Optional for older servers and models without inline media.
+public struct MediaInputLimits: Sendable, Equatable {
+  public let raw: JSONValue
+  public var maximumDecodedBytesPerPart: Int? { raw["maximum_decoded_bytes_per_part"]?.intValue }
+  public var maximumBodyBytes: Int? { raw["maximum_body_bytes"]?.intValue }
+  public var maximumNonMediaBytes: Int? { raw["maximum_non_media_bytes"]?.intValue }
+  public var contentLengthRequiredAboveBytes: Int? { raw["content_length_required_above_bytes"]?.intValue }
+  public var maximumUrlCharacters: Int? { raw["maximum_url_characters"]?.intValue }
+}
+
 /// Public links are fetched upstream. Use inline data for zero data retention.
 public struct HttpsInput: Sendable, Equatable {
   public let raw: JSONValue
@@ -251,6 +261,14 @@ public struct HttpsInput: Sendable, Equatable {
 }
 
 extension ModelInfo {
+  public var fileIdInput: FileIdInput? {
+    guard let data = raw["aipay"]?["file_id_input"], data.objectValue != nil else { return nil }
+    return FileIdInput(raw: data)
+  }
+  public var mediaInputLimits: MediaInputLimits? {
+    guard let data = raw["aipay"]?["media_input_limits"], data.objectValue != nil else { return nil }
+    return MediaInputLimits(raw: data)
+  }
   public var httpsInput: HttpsInput? {
     guard let data = raw["aipay"]?["https_input"], data.objectValue != nil else { return nil }
     return HttpsInput(raw: data)

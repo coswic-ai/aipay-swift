@@ -17,12 +17,14 @@ import XCTest
 final class TinyHTTPServer: @unchecked Sendable {
   private(set) var port: UInt16 = 0
   private let listener: Int32
+  private let receiveBody: Bool
   private let respond: @Sendable (String) -> [String]?
   private let lock = NSLock()
   private var held: [Int32] = []
   private var heads: [String] = []
 
-  init(respond: @escaping @Sendable (String) -> [String]?) throws {
+  init(receiveBody: Bool = false, respond: @escaping @Sendable (String) -> [String]?) throws {
+    self.receiveBody = receiveBody
     self.respond = respond
     #if canImport(Glibc)
       listener = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
@@ -75,6 +77,23 @@ final class TinyHTTPServer: @unchecked Sendable {
         return
       }
       received.append(contentsOf: buffer[0..<count])
+    }
+    if receiveBody {
+      let header = String(decoding: received, as: UTF8.self)
+        .components(separatedBy: "\r\n\r\n")[0].lowercased()
+      let field = header.components(separatedBy: "\r\n").first { $0.hasPrefix("content-length:") }
+      guard let length = field.flatMap({ Int($0.dropFirst(15).trimmingCharacters(in: .whitespaces)) }),
+        (1...1_048_576).contains(length), !header.contains("transfer-encoding:")
+      else { close(client); return }
+      if header.contains("expect: 100-continue") {
+        let reply = Array("HTTP/1.1 100 Continue\r\n\r\n".utf8)
+        _ = reply.withUnsafeBytes { write(client, $0.baseAddress, reply.count) }
+      }
+      while received.count < header.utf8.count + 4 + length {
+        let count = read(client, &buffer, buffer.count)
+        if count <= 0 { close(client); return }
+        received.append(contentsOf: buffer.prefix(count))
+      }
     }
     let head = String(decoding: received, as: UTF8.self)
     lock.lock()

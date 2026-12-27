@@ -31,7 +31,7 @@ final class ClientTests: XCTestCase {
   func testDocumentedHTTPSImageAndSessionRequest() async throws {
     let catalog = modelsJSON.replacingOccurrences(
       of: #""stop_selling_at""#,
-      with: #""https_input":{"modalities":["image"],"maximum_url_characters":2048,"input_tokens_reserved":24000,"max_tokens_per_image":1092,"zero_data_retention":false},"stop_selling_at""#)
+      with: #""media_input_limits":{"maximum_decoded_bytes_per_part":10485760,"maximum_body_bytes":14680064,"maximum_non_media_bytes":8388608,"content_length_required_above_bytes":327680,"maximum_url_characters":8192},"https_input":{"modalities":["image"],"maximum_url_characters":8192,"input_tokens_reserved":24000,"max_tokens_per_image":1092,"zero_data_retention":false},"stop_selling_at""#)
     let transport = MockTransport([{ jsonResponse(200, catalog) }, { jsonResponse(200, completionJSON) }])
     let client = makeClient(transport)
     let rows = try await client.models.list()
@@ -39,6 +39,12 @@ final class ClientTests: XCTestCase {
     XCTAssertEqual(selected.httpsInput?.maxTokensPerImage, 1092)
     XCTAssertEqual(selected.httpsInput?.zeroDataRetention, false)
     XCTAssertNil(rows.last?.httpsInput)
+    XCTAssertEqual(selected.mediaInputLimits?.maximumDecodedBytesPerPart, 10485760)
+    XCTAssertEqual(selected.mediaInputLimits?.maximumBodyBytes, 14680064)
+    XCTAssertEqual(selected.mediaInputLimits?.maximumNonMediaBytes, 8388608)
+    XCTAssertEqual(selected.mediaInputLimits?.contentLengthRequiredAboveBytes, 327680)
+    XCTAssertEqual(selected.mediaInputLimits?.maximumUrlCharacters, 8192)
+    XCTAssertNil(rows.last?.mediaInputLimits)
     let model = selected.id
     let imageURL = "https://example.org/test.png"
     let threadID = "thread-7"

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.17.0
+
+- Add `uploadFile`, `listFiles`, `getFile`, `fileUsage`, `deleteFile`, `ModelInfo.fileIdInput` and `ChatContentPart.storedFile`. File storage requires a separate grant. Use a stored PDF even when its page count is unknown. The model reports the same input reserve policy as a direct attachment.
+
+## 0.16.0
+
+No separate release. Included in 0.17.0.
+
+- Expose `mediaInputLimits` on `ModelInfo` for models that accept media. The object is optional on older servers. Check the attachment and complete JSON limits before submitting a paid request.
+
+## 0.15.0
+
+No separate release. Included in 0.17.0.
+
+- Use `VideoFrameImage` for the opening and optional closing frame or `VideoReferenceImage` for reference images. Read `VideoInfo` for compatible inputs and prices.
+
 ## 0.14.0
 
 - Pass public HTTPS image and PDF links on compatible Chat, Messages and Responses routes. Chat and Responses also accept supported video links. Read `aipay.https_input` for the route, hold and PDF options.

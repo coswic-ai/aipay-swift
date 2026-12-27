@@ -4,7 +4,41 @@ import Foundation
   import CryptoKit
 #endif
 
-/// Choose one exact output from ModelInfo.video. Duration is in seconds.
+/// An image at an exact position in the output. Use a public HTTPS URL or an image data URL.
+public struct VideoFrameImage: Sendable {
+  public enum FrameType: String, Sendable {
+    case firstFrame = "first_frame"
+    case lastFrame = "last_frame"
+  }
+
+  public let url: String
+  public let frameType: FrameType
+
+  public init(url: String, frameType: FrameType) {
+    self.url = url
+    self.frameType = frameType
+  }
+
+  var json: JSONValue {
+    .object([
+      "type": .string("image_url"), "image_url": .object(["url": .string(url)]),
+      "frame_type": .string(frameType.rawValue),
+    ])
+  }
+}
+
+/// A visual reference without a fixed position in the output.
+public struct VideoReferenceImage: Sendable {
+  public let url: String
+  public init(url: String) { self.url = url }
+
+  var json: JSONValue {
+    .object(["type": .string("image_url"), "image_url": .object(["url": .string(url)])])
+  }
+}
+
+/// Choose an output from VideoInfo.referenceOutputs for references and VideoInfo.outputs otherwise.
+/// Duration is in seconds. Supply frames or references, never both.
 public struct VideoParams: Sendable {
   public var model: String
   public var prompt: String
@@ -15,6 +49,8 @@ public struct VideoParams: Sendable {
   public var generateAudio: Bool?
   public var seed: Int?
   public var task: String?
+  public var frameImages: [VideoFrameImage]?
+  public var inputReferences: [VideoReferenceImage]?
   /// Downloadable jobs support .denyCollection only.
   public var provider: ProviderPrivacy?
   public var idempotencyKey: String?
@@ -41,6 +77,8 @@ public struct VideoParams: Sendable {
     body["generate_audio"] = generateAudio.map(JSONValue.bool)
     body["seed"] = seed.map { .number(Double($0)) }
     body["task"] = task.map(JSONValue.string)
+    body["frame_images"] = frameImages.map { .array($0.map(\.json)) }
+    body["input_references"] = inputReferences.map { .array($0.map(\.json)) }
     body["provider"] = provider?.json
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -66,6 +104,15 @@ public struct VideoInfo: Sendable, Equatable {
   public var supportedAspectRatios: [String] { raw["supported_aspect_ratios"]?.stringArray ?? [] }
   public var seed: Bool? { raw["seed"]?.boolValue }
   public var generateAudioParameter: Bool? { raw["generate_audio_parameter"]?.boolValue }
+  public var imageRequired: Bool? { raw["image_required"]?.boolValue }
+  public var supportedFrameImages: [String] { raw["supported_frame_images"]?.stringArray ?? [] }
+  public var supportsImageReferences: Bool? { raw["supports_image_references"]?.boolValue }
+  public var maxReferenceImages: Int? { raw["max_reference_images"]?.intValue }
+  public var frameImagePriceUsd: String? { raw["frame_image_price_usd"]?.stringValue }
+  public var referenceImagePriceUsd: String? { raw["reference_image_price_usd"]?.stringValue }
+  public var referenceOutputs: [Output] {
+    raw["reference_outputs"]?.arrayValue?.map { Output(raw: $0) } ?? []
+  }
   public var outputs: [Output] { raw["outputs"]?.arrayValue?.map { Output(raw: $0) } ?? [] }
 }
 

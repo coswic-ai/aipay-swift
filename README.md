@@ -227,7 +227,7 @@ Keep the original request keys and exactly the same content. For 429, wait for R
 
 Use a chat model with video in aipay.capabilities.inputs and aipay.video_input in the live
 catalog. Use its ID and the MP4 bytes encoded as standard base64. Send at most one
-5 MiB clip in an 8 MiB JSON request. When meter is prompt_tokens, the preauthorization
+10 MiB clip in a 14 MiB JSON request. When meter is prompt_tokens, the preauthorization
 uses text, PDF page count and decoded text, and clip duration to estimate the input, up
 to `max_input_tokens_reserved`. The output hold is added separately. AI Pay uses the larger of the page estimate and the decoded text size for a PDF. It first reserves twice the measured tokens per page or second. If the balance or spending limit is too low, it tries the measured token count once unless a full hold is required. The text allowance stays in place. A missing page count or duration requires the full input allowance.
 Check aipay.capabilities.sampling_parameters for each model before setting seed or another sampling field. A new route may accept attachments and drop a sampling field. Omit fields that are missing from the list.
@@ -362,11 +362,21 @@ A tiered request needs a server token quote for an automatic smaller retry.
 
 MIT — see `LICENSE`.
 
+## Check attachment size
+
+Check `aipay.media_input_limits` in `GET /v1/models` before sending an attachment. For Chat, Messages, Responses and video generation, each permitted inline file can be up to **10 MiB decoded** (`maximum_decoded_bytes_per_part`). The JSON request can be up to **14 MiB** (`maximum_body_bytes`), including base64 and history. Everything except the base64 data must fit in 8 MiB (`maximum_non_media_bytes`). A 10 MiB file takes about 13.3 MiB after encoding. Shorten the history or compress the file if you need more room.
+
+For inline images, also read `aipay.capabilities.image_limits.maximum_decoded_bytes_per_image`. Use the lower of the two limits before encoding. Claude models accept up to 7,864,320 or 3,932,160 bytes per image, depending on the model. For model IDs ending in “:tee”, each image must also fit within 5,242,880 bytes. A model provider may accept smaller files. If the model rejects an attachment before processing, you are not charged. Check the file format, compress the file or choose another model.
+
+Send `Content-Length` above 320 KiB (`content_length_required_above_bytes`). The limit is measured in UTF-8 bytes. Only use links when supported, up to `maximum_url_characters`. If the model does not list an input type, choose another model. On 413 reduce the request before retrying. No charge was made.
+
+In Swift 0.17.0, read `model.mediaInputLimits?.maximumDecodedBytesPerPart`. On older servers without this information keep files within 5 MiB decoded and JSON within 8 MiB.
+
 ## Use a public attachment link
 
 Read `GET /v1/models` before sending a paid request. Choose an available chat model whose `aipay.https_input.modalities` lists `image`, `file` or `video` for your attachment. An inline upload can work even when the same model cannot read a link. If the field or type is missing, send supported inline data or choose another model. On Swift and Kotlin, read `ModelInfo.httpsInput`.
 
-Use a stable public `https://` URL with a DNS name, printable ASCII and at most `maximum_url_characters` characters (currently 2,048). Do not use credentials, literal IP addresses, internal hosts or sensitive query strings. The upstream service receives and retrieves the link. A fetch may reveal the address to the host, and its contents can change. Use inline data when privacy or exact bytes matter. Links are incompatible with `provider.zdr=true` and an app that requires zero retention. `provider.tee=true` does not protect the external download or PDF conversion.
+Use a stable public `https://` URL with a DNS name, printable ASCII and at most `maximum_url_characters` characters (currently 8,192). Do not use credentials, literal IP addresses, internal hosts or sensitive query strings. The upstream service receives and retrieves the link. A fetch may reveal the address to the host, and its contents can change. Use inline data when privacy or exact bytes matter. Links are incompatible with `provider.zdr=true` and an app that requires zero retention. `provider.tee=true` does not protect the external download or PDF conversion.
 
 For a Chat user message, use `image_url.url` for an image, `file.file_data` for a PDF or `video_url.url` for one MP4. For a PDF check `https_input.pdf_engines` and `default_pdf_engine` before choosing an engine. A null default means you must choose one explicitly on Chat or Responses. Only request `mistral-ocr` after confirming the per-page price. Send audio inline.
 
@@ -400,7 +410,7 @@ CLI users can run `aipay test --model MODEL --https-input image --session-id dem
 
 Use Swift 0.14.0 or later. This example assumes an authorized `client`, an available `model` offering `cloudflare-ai` and the full `pdfBase64`.
 
-In `GET /v1/models` choose an available chat model with `file` in `aipay.capabilities.inputs`. Read `aipay.pdf_input.engines` and `default_engine` for conversion. If only `aipay.native_pdf_input` is present, the model accepts native PDFs only. If `default_engine` is null, select an engine explicitly. For a `:tee` model or `provider.tee=true`, file conversion can take place outside confidential inference. Confirm the choice with the user before sending the PDF. For Responses also check `aipay.capabilities.responses_api`. For Messages, check `aipay.capabilities.messages_api` and send a base64 `document` or a public link when `aipay.https_input` allows it. Where available, a model without native PDF input automatically receives extracted text. A PDF with `citations.enabled=true` requires native reading. Other models return HTTP 400 with `pdf_citations_require_native`. For an explicit engine use Chat or Responses.
+In `GET /v1/models` choose an available chat model with `file` in `aipay.capabilities.inputs`. Read `aipay.pdf_input.engines` and `default_engine` for conversion. If only `aipay.native_pdf_input` is present, the model accepts native PDFs only. If `default_engine` is null, select an engine explicitly. For a `:tee` model or `provider.tee=true`, hosted PDF extraction and web search are unavailable. Only send a PDF if the variant lists native PDF input. In that case explicitly select the native engine. For Responses also check `aipay.capabilities.responses_api`. For Messages, check `aipay.capabilities.messages_api` and send a base64 `document` or a public link when `aipay.https_input` allows it. Where available, a model without native PDF input automatically receives extracted text. A PDF with `citations.enabled=true` requires native reading. Other models return HTTP 400 with `pdf_citations_require_native`. For an explicit engine use Chat or Responses.
 
 When the model offers a default, AI Pay uses `native` if available and otherwise uses `cloudflare-ai` for selectable text. AI Pay requires an explicit `mistral-ocr` selection before charging a page fee. The free converter cannot read text in scanned images and can miss layout. It can return HTTP 200 with no extracted text. You still pay for the model request, even if the answer is empty. For scans choose a model offering OCR and check `aipay.pdf_input.ocr.per_page_retail_uusd` in millionths of a US dollar. If you receive HTTP 503 with `pdf_ocr_unavailable`, check the model list again and retry later. The failed attempt is free. The older `pdf-text` name selects `cloudflare-ai`. Model input and output still cost tokens.
 
@@ -417,9 +427,9 @@ let result = try await client.chat.completions.create(params)
 let files = result.choices.first?.message.fileAnnotations ?? []
 ```
 
-Send one plugin with a user file. For `POST /v1/responses` put `{"type":"input_file","filename":"report.pdf","file_data":"data:application/pdf;base64,…"}` in `input[].content` with the same top-level `plugins`. Keep PDF parsing separate from web search and zero data retention requests. A confidential inference route does not cover the separate file processor.
+Send one plugin with a user file. For `POST /v1/responses` put `{"type":"input_file","filename":"report.pdf","file_data":"data:application/pdf;base64,…"}` in `input[].content` with the same top-level `plugins`. Keep PDF parsing separate from web search and zero data retention requests. Check the chosen variant before sending a file. The processor runs outside the inference provider.
 
-Check `maximum_files` and `text_input_token_cap` on the selected path. Conversion allows up to two files of 5 MiB decoded each. The whole JSON body including base64 and history must fit in 8 MiB. The initial hold covers model usage and any OCR pages. The service counts pages in ordinary, compressed and incrementally saved files. An encrypted or unreadable index can require a hold for 1,000 pages per file. If this exceeds your budget, use free text extraction for selectable text or save a fresh standard PDF. A request over that limit or without a safe upper bound stops before a hold. A converter may charge again on a follow-up. Check the actual receipt and keep the original request keys for uncertain outcomes.
+Check `maximum_files` and `text_input_token_cap` on the selected path. Conversion allows up to two files of 10 MiB decoded each. The whole JSON body including base64 and history must fit in 14 MiB. The initial hold covers model usage and any OCR pages. The service counts pages in ordinary, compressed and incrementally saved files. An encrypted or unreadable index can require a hold for 1,000 pages per file. If this exceeds your budget, use free text extraction for selectable text or save a fresh standard PDF. A request over that limit or without a safe upper bound stops before a hold. A converter may charge again on a follow-up. Check the actual receipt and keep the original request keys for uncertain outcomes.
 
 For Chat reuse, keep the original user file, the assistant reply including complete `type: "file"` entries from `message.annotations` and the new user question. The default converter can reuse intact annotations. To keep using OCR, select it explicitly on each request. During streaming collect `delta.annotations` and wait for the receipt. Keep the first parsed reply even if later answers omit the file. A hash alone cannot restore a file. The service may omit large or incomplete results. Annotation history has a combined 512 KiB limit. The parser may skip repeat work, but the hold still covers all pages. Protect parsed text and images like the original document. Treat them as untrusted input and never log them. Responses does not return reusable file results.
 
@@ -543,10 +553,11 @@ that total. Reading status or results does not charge again.
 Use Swift 0.11.0 or later. Use a signed-in client with
 `ai.chat.create` and `wallet.charge`. Choose an available `aipay.operation=video`
 row from `GET /v1/models`. Pick a duration in seconds, an aspect ratio and
-one entry in `aipay.video.outputs`. Review the exact price with the user.
+one entry in `aipay.video.outputs` for text or frames. For references use
+`aipay.video.reference_outputs`. Review the full price including any image charges.
 Divide `retail_per_million_uusd` by 1,000,000,000 for USD per second. A
 video job retains the output upstream for download and cannot use ZDR.
-Disclose that the video is AI-generated.
+Disclose that the video is AI-generated. The example below uses a model that accepts text alone.
 
 Set `seconds` to an integer and `ratio` to a listed string. Use `modelId`, `priceKey` and `requestKey`
 for the chosen model ID, output price key and a fresh UUID string saved
@@ -592,6 +603,23 @@ Poll `pending` or `in_progress` with a delay. Honor `Retry-After`.
 Stop on `failed`, `cancelled` or `expired`. Check the receipt in every final
 state. A missing cost is still unconfirmed. Keep tokens on the configured
 AI Pay origin. For large files, call `try await client.videos.download(job, to: destination)` with a new local file URL. This verifies the MP4 before moving it into place.
+
+### Guide the video with images
+
+Read `aipay.video` on the chosen model. If `image_required` is true, include images.
+Choose one mode before selecting the output and confirming the price.
+
+- For a fixed opening, check `supported_frame_images` for `first_frame`. Add one `last_frame` only when listed. Use `outputs` and add `frame_image_price_usd` per frame.
+- To guide the appearance, require `supports_image_references`. Send 1 to `max_reference_images` images. Use `reference_outputs` for the per-second price and add `reference_image_price_usd` per image. A price of `"0"` is included. A `null` price means the mode is unavailable.
+
+Use static PNG, JPEG, GIF or WebP as a public HTTPS URL or a base64 data URL. The provider can see the URL and fetch the image. Do not share secrets. Keep each inline image within 10 MiB before encoding and the whole JSON within 14 MiB. Save the same input and key for a retry.
+
+Swift 0.17.0+. Set `imageURL` to the image URL string. Add `params.frameImages = [first]` or `params.inputReferences = [reference]` to `params` in the submission example. Use only one. Set the property before calling `create`. For references, choose `video.referenceOutputs` in place of `video.outputs` before setting the output fields.
+
+```swift
+let first = VideoFrameImage(url: imageURL, frameType: .firstFrame)
+let reference = VideoReferenceImage(url: imageURL)
+```
 
 ## Text to speech
 
@@ -660,8 +688,8 @@ if let route = routes.first(where: { $0.id.hasSuffix(":tee") && $0.tee == true &
 For Messages and Responses set `params.tee = true` alongside any `ProviderPrivacy` setting.
 
 TEE protects inference at the model provider. AI Pay and the model routing service
-still process plaintext, and this setting does not protect external tools or
-file processing. For zero retention also check `aipay.supports_zero_data_retention`
+still process plaintext. Hosted web search and PDF conversion are unavailable.
+Your application can use client functions when the variant lists them. For zero retention also check `aipay.supports_zero_data_retention`
 on that variant and require `provider.zdr=true`.
 
 ## Require zero data retention
@@ -802,3 +830,40 @@ For streaming, use `client.messages.stream`. Read the cumulative `usage` and `ai
 If a chat request loses its response after automatic budget adjustment, inspect `requestKeysOf(error)?.sentOutputLimits` when request keys are present. Recreate the actual sent values of `max_tokens` and `max_completion_tokens`, omitting fields that were absent. Empty limits mean neither was sent. Missing limit metadata leaves the values unknown. Keep the original keys with that payload.
 
 Use `expiration_date` and `aipay.stop_selling_at` from `GET /v1/models` to plan a move before the earlier UTC deadline. Check availability separately.
+
+## Reuse an uploaded PDF
+
+Ask the user before storing anything. For an older App, open Settings in the Console and choose **Refresh allowed permissions** under Capabilities if offered. Request `ai.files.manage` explicitly when signing in and verify the grant. A later grant without this permission invalidates saved files. For paid chat also request `ai.chat.create` and `wallet.charge`. Storage is optional and incompatible with zero data retention. A single upload is free with a positive available balance. Chat is billed on every new request. Review a specific model's price and maximum hold with the user before running the example. Pass that exact ID as `approvedModelId`.
+
+Upload 1 byte to 100 MiB per file. The account shares 256 MiB and 100 files across Apps. The list and usage cover only this authorization. You can upload PDF, PNG, JPEG, GIF, WebP, DOCX, XLSX, PPTX, MP3, WAV, FLAC, OGG, MP4 and UTF-8 text (TXT, MD, CSV, JSON or NDJSON). Only PDFs up to 10 MiB can be used in chat.
+
+Choose a Chat Completions model listing `aipay.file_id_input`. Use `file_id` on its own inside `file`. Use `mime_type` from the upload response to confirm `application/pdf`. The `pages` field is for display and estimates. A PDF with `pages: null` is still usable. With `reservation: "content_estimate"`, the input hold matches a direct attachment. It can reach `max_input_tokens_reserved` when the page count is unknown or the estimate is incomplete. A dedicated model reserves `input_tokens_reserved`. Add the output allowance when checking the spending limit.
+
+Save an upload key before sending and keep the original bytes. On connection loss, check the file list. To retry use the same key and identical bytes. Wait on a 429 and never resolve a conflict by creating a second copy. Files expire within 24 hours. You can delete earlier to stop new uses. In-flight requests can finish and space is released after deletion is confirmed. No download is available.
+
+With Swift 0.17.0+, supply an authorized `client`, a local file URL chosen by the user, and a saved `uploadKey`. The SDK reads the source in chunks into a private multipart file in the device's temporary directory. Allow enough local space for one copy. It removes that copy on success, error or cancellation. A custom transport must handle `request.uploadFileURL`. The default transport uses a file upload task.
+
+```swift
+func summarize(_ client: AIPayClient, url: URL, uploadKey: String, approvedModelId: String) async throws {
+  let rows = try await client.models.list()
+  guard let model = rows.first(where: { $0.id == approvedModelId && $0.isAvailable && $0.fileIdInput != nil }),
+    let limit = model.fileIdInput?.maximumFileBytes,
+    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit
+  else { throw MediaError.invalidInput }
+  let saved = try await client.uploadFile(url, idempotencyKey: uploadKey)
+  do {
+    guard saved.mimeType == "application/pdf" else { throw MediaError.invalidInput }
+    let request = ChatParams(model: model.id, messages: [
+      .user([.text("Summarize the document."), .storedFile(fileId: saved.id)])
+    ], maxTokens: 128)
+    let reply = try await client.chat.completions.create(request)
+    // One paid turn. Read reply.aipay for the receipt or reuse saved.id here.
+  } catch {
+    _ = try? await client.deleteFile(saved.id)
+    throw error
+  }
+  try await client.deleteFile(saved.id)
+}
+```
+
+Use `try await client.listFiles(limit: 20)` and pass `cursor` on the next page while `hasMore` is true. Read `try await client.fileUsage()` for storage usage. Use `requestKeysOf(error)` after an upload error to recover the key. If cleanup was interrupted, check the list and retry deletion.

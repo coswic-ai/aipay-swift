@@ -10,6 +10,9 @@ public struct AIPayHTTPRequest: Sendable {
   public var url: URL
   public var headers: [String: String]
   public var body: Data?
+  /// A fixed-length multipart body. Custom transports must upload this file once, while
+  /// sending the request. It is removed when the response is consumed or the call fails.
+  public internal(set) var uploadFileURL: URL?
 
   public init(method: String, url: URL, headers: [String: String] = [:], body: Data? = nil) {
     self.method = method
@@ -21,10 +24,13 @@ public struct AIPayHTTPRequest: Sendable {
 
 extension AIPayHTTPRequest: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
   // The headers carry the access token and the Replay-Key: never print them.
-  public var description: String { "AIPayHTTPRequest(\(method) \(url.absoluteString))" }
+  private var safeURL: String {
+    url.path.contains("/v1/files") ? "<file request>" : url.absoluteString
+  }
+  public var description: String { "AIPayHTTPRequest(\(method) \(safeURL))" }
   public var debugDescription: String { description }
   public var customMirror: Mirror {
-    Mirror(self, children: ["method": method, "url": url, "headers": "<redacted>"], displayStyle: .struct)
+    Mirror(self, children: ["method": method, "url": safeURL, "headers": "<redacted>"], displayStyle: .struct)
   }
 }
 
@@ -133,8 +139,14 @@ public final class URLSessionTransport: NSObject, AIPayHTTPTransport, @unchecked
     var urlRequest = URLRequest(url: request.url)
     urlRequest.httpMethod = request.method
     for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
-    urlRequest.httpBody = request.body
-    let task = session.dataTask(with: urlRequest)
+    let task: URLSessionDataTask
+    if let file = request.uploadFileURL {
+      // A streamed dataTask may add Transfer-Encoding: chunked even with a set length.
+      task = session.uploadTask(with: urlRequest, fromFile: file)
+    } else {
+      urlRequest.httpBody = request.body
+      task = session.dataTask(with: urlRequest)
+    }
     let identifier = task.taskIdentifier
 
     var bodyContinuation: AsyncThrowingStream<Data, any Error>.Continuation!

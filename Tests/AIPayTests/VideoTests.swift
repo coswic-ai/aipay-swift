@@ -32,6 +32,46 @@ private func params() -> VideoParams {
 }
 
 final class VideoTests: XCTestCase {
+  func testFramesAndReferences() async throws {
+    let http = MockTransport([{ jsonResponse(202, start) }, { jsonResponse(202, start) }])
+    let client = makeClient(http)
+    var framed = params()
+    framed.frameImages = [
+      VideoFrameImage(url: "https://cdn.example.org/a?x=1&b=2", frameType: .firstFrame),
+      VideoFrameImage(url: "data:image/png;base64,AA==", frameType: .lastFrame),
+    ]
+    var reference = params()
+    reference.inputReferences = [VideoReferenceImage(url: "https://cdn.example.org/b.png")]
+    reference.idempotencyKey = "another"
+    _ = try await client.videos.create(framed)
+    _ = try await client.videos.create(reference)
+    XCTAssertEqual(http.requests.count, 2)
+    let body = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.first?.body)))
+    XCTAssertNil(body["input_references"])
+    XCTAssertEqual(
+      body["frame_images"],
+      JSONValue.parse(Data(#"[{"type":"image_url","image_url":{"url":"https://cdn.example.org/a?x=1&b=2"},"frame_type":"first_frame"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="},"frame_type":"last_frame"}]"#.utf8))
+    )
+    let other = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.last?.body)))
+    XCTAssertNil(other["frame_images"])
+    XCTAssertEqual(
+      other["input_references"],
+      JSONValue.parse(Data(#"[{"type":"image_url","image_url":{"url":"https://cdn.example.org/b.png"}}]"#.utf8))
+    )
+  }
+
+  func testImageOptionsFromVideoMenu() throws {
+    let raw = try XCTUnwrap(JSONValue.parse(Data(#"{"image_required":false,"supported_frame_images":["first_frame"],"max_reference_images":2,"supports_image_references":true,"frame_image_price_usd":"0","reference_image_price_usd":"0.04","reference_outputs":[{"price_key":"ref"}]}"#.utf8)))
+    let menu = VideoInfo(raw: raw)
+    XCTAssertEqual(menu.imageRequired, false)
+    XCTAssertEqual(menu.supportedFrameImages, ["first_frame"])
+    XCTAssertEqual(menu.supportsImageReferences, true)
+    XCTAssertEqual(menu.maxReferenceImages, 2)
+    XCTAssertEqual(menu.frameImagePriceUsd, "0")
+    XCTAssertEqual(menu.referenceImagePriceUsd, "0.04")
+    XCTAssertEqual(menu.referenceOutputs.first?.priceKey, "ref")
+  }
+
   func testSubmissionAndContent() async throws {
     let http = MockTransport([
       { jsonResponse(202, start) }, { jsonResponse(200, done) }, { content() },

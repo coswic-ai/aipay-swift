@@ -61,6 +61,8 @@ public enum ChatContentPart: Sendable, Equatable {
   case videoURL(String)
   /// A PDF data URL or, where httpsInput.pdfEngines permits, a public HTTPS link.
   case file(fileData: String, filename: String? = nil)
+  /// A PDF uploaded under the same authorization. Check ModelInfo.fileIdInput.
+  case storedFile(fileId: String)
 }
 
 extension ChatContentPart: Encodable {
@@ -74,6 +76,7 @@ extension ChatContentPart: Encodable {
     case inputAudio = "input_audio"
     case file
     case fileData = "file_data"
+    case fileId = "file_id"
   }
 
   public func encode(to encoder: any Encoder) throws {
@@ -112,6 +115,11 @@ extension ChatContentPart: Encodable {
       var audio = container.nestedContainer(keyedBy: Keys.self, forKey: .inputAudio)
       try audio.encode(data, forKey: .data)
       try audio.encode(format, forKey: .format)
+    case .storedFile(let id):
+      guard validStoredFileId(id) else { throw MediaError.invalidInput }
+      try container.encode("file", forKey: .type)
+      var file = container.nestedContainer(keyedBy: Keys.self, forKey: .file)
+      try file.encode(id, forKey: .fileId)
     case .file(let fileData, let filename):
       try container.encode("file", forKey: .type)
       var file = container.nestedContainer(keyedBy: Keys.self, forKey: .file)
