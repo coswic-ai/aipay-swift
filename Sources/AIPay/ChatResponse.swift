@@ -96,6 +96,10 @@ public struct ChatResponseMessage: Sendable, Equatable {
   public let role: String
   public let content: String?
   public var annotations: [ChatCitation]? { raw["annotations"]?.arrayValue?.compactMap(ChatCitation.init(json:)) }
+  public var fileAnnotations: [FileAnnotation]? {
+    let files = raw["annotations"]?.arrayValue?.compactMap(FileAnnotation.init(json:))
+    return files?.isEmpty == false ? files : nil
+  }
   public let toolCalls: [ChatToolCall]?
   public let refusal: String?
   public let reasoning: String?
@@ -188,6 +192,11 @@ public struct ChatToolCallDelta: Sendable, Equatable {
 
 /// One `chat.completion.chunk` frame of a stream, as received.
 public struct ChatChunk: Sendable, Equatable {
+  /// File results in the first choice of an annotations frame.
+  public var fileAnnotations: [FileAnnotation] {
+    raw["choices"]?.arrayValue?.first?["delta"]?["annotations"]?.arrayValue?.compactMap(FileAnnotation.init(json:)) ?? []
+  }
+
   public struct Delta: Sendable, Equatable {
     public let role: String?
     public let content: String?
@@ -256,6 +265,7 @@ public struct ChatChunk: Sendable, Equatable {
 public enum ChatStreamEvent: Sendable, Equatable {
   case delta(String, chunk: ChatChunk)
   case audio(ChatAudioDelta, chunk: ChatChunk)
+  /// The array contains URL citations. Read chunk.fileAnnotations for PDF results.
   case annotations([ChatCitation], chunk: ChatChunk)
   case toolCalls([ChatToolCallDelta], chunk: ChatChunk)
   case refusal(String, chunk: ChatChunk)

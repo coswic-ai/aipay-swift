@@ -8,6 +8,12 @@ import Foundation
 /// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
 public struct AIPayReceipt: Sendable, Equatable {
   public var ignoredParameters: [String]? { raw["ignored_parameters"]?.arrayValue?.compactMap { $0.stringValue } }
+  /// Per-request batch thresholds including cached input. The first entry is zero.
+  public var batchTierAfterPromptTokens: [Int]? {
+    guard let items = raw["batch_tier_after_prompt_tokens"]?.arrayValue else { return nil }
+    let thresholds = items.compactMap { $0.intValue }
+    return thresholds.count == items.count ? thresholds : nil
+  }
   /// The selected threshold, zero for base rates and nil when no tier applies.
   public var priceTierAfterPromptTokens: Int? { raw["price_tier_after_prompt_tokens"]?.intValue }
   public var appliedMaxOutputTokens: Int? { raw["applied_max_output_tokens"]?.intValue }

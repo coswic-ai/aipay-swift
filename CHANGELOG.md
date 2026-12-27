@@ -1,10 +1,31 @@
 # Changelog
 
+## 0.14.0
+
+- Pass public HTTPS image and PDF links on compatible Chat, Messages and Responses routes. Chat and Responses also accept supported video links. Read `aipay.https_input` for the route, hold and PDF options.
+- Send a per-conversation `session_id`. HTTP clients can also use `X-Session-Id`. AI Pay forwards a scoped identifier. A session does not save history or guarantee cache savings.
+
+## 0.13.0
+
+> No separate release. These changes are included in the next published version.
+
+- Select a PDF engine in Chat and Responses, read per-page OCR pricing and keep complete file annotations for Chat follow-ups. Distinguish files from URL citations on ordinary and streamed replies.
+- Add request-level `cache_control` and `prompt_cache_options` for Chat, explicit text
+  prefix markers and model capabilities for each control.
+
+## 0.12.0
+
+> No separate release. These changes are included in the next published version.
+
+- Add `client.batches.create`, `retrieve` and `results` for deferred text requests, tiered receipts and paginated results.
+
 ## 0.11.0
 
 - Add `client.videos.create`, `retrieve` and `download` for asynchronous video jobs, model-specific prices and verified MP4 downloads.
 
 ## 0.10.0
+
+> No separate release. These changes are included in the next published version.
 
 - Add `client.audio.speech.create` with model capabilities, binary audio, settlement receipt and explicit receipt-only replay.
 
@@ -13,6 +34,8 @@
 - Select a separately priced `:tee` variant for Chat Completions, Messages or Responses, check its catalog flag and verify receipts against the variant. Zero retention remains independent.
 
 ## 0.8.0
+
+> No separate release. These changes are included in the next published version.
 
 - Send structured questions and value extractions with `client.decisions.create` and score documents with `client.rerank.create`. Inspect the model’s ranking limits and handle receipt-only retries.
 

@@ -97,6 +97,72 @@ final class MediaTests: XCTestCase {
     }
   }
 
+  func testChatPdfAnnotationAndPrice() async throws {
+    let raw = #"{"type":"file","file":{"hash":"abcdefgh","name":"a.pdf","content":[{"type":"text","text":"hello"}]}}"#
+    let attachment = try JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8))
+    let reply = try ChatCompletion(json: ["aipay":[:], "choices":[["message":[
+      "role":"assistant","content":"OK","annotations":[attachment]
+    ]]]])
+    let message = try XCTUnwrap(reply.choices.first?.message)
+    XCTAssertEqual(message.fileAnnotations?.first?.fileHash, "abcdefgh")
+    let file = ChatMessage.user([.file(fileData: "data:application/pdf;base64,JVBERg==", filename: "a.pdf")])
+    var params = ChatParams(model: "fake/fake-mini", messages: [
+      file, .assistant(replyingWith: message), .user("again")
+    ])
+    let parser = FileParserPlugin(engine: .cloudflareAI)
+    params.fileParser = parser
+    let capture = MockTransport([{ jsonResponse(200, completionJSON) }])
+    _ = try await makeClient(capture).chat.completions.create(params)
+    let body = try XCTUnwrap(capture.requests.first?.json)
+    XCTAssertEqual(body["plugins"], [["id":"file-parser","pdf":["engine":"cloudflare-ai"]]])
+    let history = try XCTUnwrap(body["messages"]?.arrayValue)
+    XCTAssertEqual(history[1]["annotations"], [attachment])
+    let frame = chunkFrame(delta: #"{"annotations":[\#(raw)]}"#)
+    let transport = MockTransport([{ sseResponse([sseBody([frame, receiptFrame(), "[DONE]"])]) }])
+    let stream = try await makeClient(transport).chat.completions.stream(params)
+    let (events, error) = await collect(stream)
+    XCTAssertNil(error)
+    guard case .annotations(let links, let chunk) = events.first else { return XCTFail("Missing file event") }
+    XCTAssertTrue(links.isEmpty)
+    XCTAssertEqual(chunk.fileAnnotations, message.fileAnnotations)
+    XCTAssertEqual(transport.requests.first?.json?["plugins"], parser.plugins)
+    var response = ResponsesParams(model: "m", input: [["role":"user","content":[
+      ["type":"input_file","file_data":"data:application/pdf;base64,JVBERg=="]
+    ]]])
+    response.plugins = FileParserPlugin(engine: .mistralOCR).plugins
+    let wire = try JSONDecoder().decode(JSONValue.self, from: response.body(stream: false))
+    XCTAssertEqual(wire["plugins"], [["id":"file-parser","pdf":["engine":"mistral-ocr"]]])
+    let row = try XCTUnwrap(ModelInfo(json: ["id":"m","aipay":["pdf_input":[
+      "engines":["native","cloudflare-ai","mistral-ocr"],"default_engine":"native",
+      "ocr":["per_page_retail_uusd":"2000","maximum_pages_per_file":1000]
+    ]]]))
+    XCTAssertEqual(row.pdfInput?.defaultEngine, .native)
+    XCTAssertEqual(row.pdfInput?.engines, [.native, .cloudflareAI, .mistralOCR])
+    XCTAssertEqual(row.pdfInput?.perPageRetailUUsd, "2000")
+    params.plugins = [WebSearchPlugin()]
+    XCTAssertThrowsError(try JSONEncoder().encode(ChatRequestBody(params: params, stream: false)))
+  }
+
+  func testChatCacheOptionsAndMarkers() async throws {
+    var response = ResponsesParams(model: "m", input: .string("hi"))
+    response.tee = true
+    response.requireParameters = true
+    let wire = try JSONDecoder().decode(JSONValue.self, from: response.body(stream: false))
+    XCTAssertEqual(wire.objectValue?["provider"], .object(["require_parameters": .bool(true), "tee": .bool(true)]))
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    var params = basicParams
+    params.promptCacheOptions = .init(mode: "explicit", ttl: "30m")
+    params.messages = [.user([.promptCacheBreakpoint("shared", ttl: "30m"), .text("next")])]
+    _ = try await makeClient(transport).chat.completions.create(params)
+    let sent = try XCTUnwrap(transport.requests.first)
+    XCTAssertNil(sent.json?["cache_control"])
+    XCTAssertEqual(sent.json?["prompt_cache_options"], ["mode": "explicit", "ttl": "30m"])
+    XCTAssertEqual(sent.json?["messages"], [["role": "user", "content": [
+      ["type": "text", "text": "shared", "prompt_cache_breakpoint": ["mode": "explicit", "ttl": "30m"]],
+      ["type": "text", "text": "next"]
+    ]]])
+  }
+
   func testChatOptionsAndAliasAfterBudgetShrink() async throws {
     let transport = MockTransport([
       { errorResponse(422, "budget_exceeded", details: #"{"max_affordable_uusd":"4500"}"#) },
@@ -105,6 +171,7 @@ final class MediaTests: XCTestCase {
     ])
     var params = basicParams
     params.messages = [.user([.cached(.text("Hi"), ttl: "1h"), .cached(.text("next"))])]
+    params.cacheControl = .init(ttl: "1h")
     params.maxCompletionTokens = 8000
     params.reasoning = .init(effort: "low", exclude: true)
     params.reasoningEffort = "low"
@@ -127,7 +194,10 @@ final class MediaTests: XCTestCase {
       ["type": "text", "text": "Hi", "cache_control": ["type": "ephemeral", "ttl": "1h"]],
       ["type": "text", "text": "next", "cache_control": ["type": "ephemeral"]]
     ]]])
+    XCTAssertEqual(last.json?["cache_control"], ["type": "ephemeral", "ttl": "1h"])
+    XCTAssertNil(last.json?["prompt_cache_options"])
     XCTAssertThrowsError(try JSONEncoder().encode(ChatContentPart.cached(.cached(.text("Hi")))))
+    XCTAssertThrowsError(try JSONEncoder().encode(ChatContentPart.cached(.promptCacheBreakpoint("a"))))
     XCTAssertEqual(last.json?["usage"], ["include": false])
     XCTAssertEqual(last.json?["stream_options"], ["include_usage": true])
   }

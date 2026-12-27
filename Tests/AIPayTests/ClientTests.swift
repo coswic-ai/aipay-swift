@@ -28,6 +28,41 @@ final class ClientTests: XCTestCase {
       ["model": "fake/fake-mini", "messages": [["role": "user", "content": "hello"]]])
   }
 
+  func testDocumentedHTTPSImageAndSessionRequest() async throws {
+    let catalog = modelsJSON.replacingOccurrences(
+      of: #""stop_selling_at""#,
+      with: #""https_input":{"modalities":["image"],"maximum_url_characters":2048,"input_tokens_reserved":24000,"max_tokens_per_image":1092,"zero_data_retention":false},"stop_selling_at""#)
+    let transport = MockTransport([{ jsonResponse(200, catalog) }, { jsonResponse(200, completionJSON) }])
+    let client = makeClient(transport)
+    let rows = try await client.models.list()
+    let selected = try XCTUnwrap(rows.first { $0.httpsInput?.modalities.contains("image") == true })
+    XCTAssertEqual(selected.httpsInput?.maxTokensPerImage, 1092)
+    XCTAssertEqual(selected.httpsInput?.zeroDataRetention, false)
+    XCTAssertNil(rows.last?.httpsInput)
+    let model = selected.id
+    let imageURL = "https://example.org/test.png"
+    let threadID = "thread-7"
+    let requestKey = UUID().uuidString.lowercased()
+    let replayKey = generateReplayKey()
+    var request = ChatParams(model: model, messages: [
+      .user([.text("Describe this image."), .imageURL(imageURL)])
+    ], maxTokens: 64)
+    request.sessionId = threadID
+    request.idempotencyKey = requestKey
+    request.replayKey = replayKey
+    let result = try await client.chat.completions.create(request)
+    XCTAssertEqual(result.aipay.costUUsd, "1234")
+    XCTAssertEqual(transport.requests.count, 2)
+    let sent = try XCTUnwrap(transport.requests.last)
+    XCTAssertEqual(sent.header("Idempotency-Key"), requestKey)
+    XCTAssertEqual(sent.header("Replay-Key"), replayKey)
+    let body = try XCTUnwrap(sent.json)
+    XCTAssertEqual(body["max_tokens"], 64)
+    XCTAssertEqual(body["session_id"]?.stringValue, threadID)
+    let parts = try XCTUnwrap(body["messages"]?.arrayValue?.first?["content"]?.arrayValue)
+    XCTAssertEqual(parts.last?["image_url"]?["url"]?.stringValue, imageURL)
+  }
+
   func testBaseURLWithTrailingSlashOrPath() async throws {
     let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
     let client = AIPayClient(

@@ -18,6 +18,8 @@ public struct ResponsesParams: Sendable {
   public var frequencyPenalty: Double?
   public var presencePenalty: Double?
   public var provider: ProviderPrivacy?
+  /// Reject unsupported cache settings before a hold.
+  public var requireParameters: Bool?
   /// Select the separately priced :tee variant alongside any provider restrictions.
   public var tee: Bool = false
   public var serviceTier: String?
@@ -76,7 +78,7 @@ public struct ResponsesParams: Sendable {
     body["stop"] = stop
     body["frequency_penalty"] = frequencyPenalty.map(JSONValue.number)
     body["presence_penalty"] = presencePenalty.map(JSONValue.number)
-    body["provider"] = inferenceProvider(provider, tee: tee)
+    body["provider"] = inferenceProvider(provider, tee: tee, requireParameters: requireParameters)
     body["service_tier"] = serviceTier.map(JSONValue.string)
     body["metadata"] = metadata
     body["reasoning"] = reasoning

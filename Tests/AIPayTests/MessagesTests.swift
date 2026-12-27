@@ -28,6 +28,7 @@ private func params() -> MessagesParams {
   p.stopSequences = ["END"]
   p.outputConfig = ["effort": "low"]
   p.metadata = ["user_id": nil]
+  p.sessionId = "thread-7"
   return p
 }
 
@@ -37,6 +38,7 @@ final class MessagesTests: XCTestCase {
     var request = params()
     request.provider = .zeroDataRetentionAndDenyCollection
     request.tee = true
+    request.requireParameters = true
     for id in ["vendor/model", variant] {
       request.model = id
       let http = MockTransport([{ jsonResponse(200, original.replacingOccurrences(of: "vendor/model", with: variant)) }])
@@ -44,7 +46,7 @@ final class MessagesTests: XCTestCase {
       XCTAssertEqual(value.model, variant)
       let body = try XCTUnwrap(http.requests.first?.body.flatMap(JSONValue.parse))
       XCTAssertEqual(body["model"]?.stringValue, id)
-      XCTAssertEqual(body["provider"], ["tee":true, "zdr":true, "data_collection":"deny"])
+      XCTAssertEqual(body["provider"], ["tee":true, "zdr":true, "data_collection":"deny", "require_parameters":true])
     }
     request.model = "vendor/model"
     let http = MockTransport([{ jsonResponse(200, original) }])
@@ -78,6 +80,7 @@ final class MessagesTests: XCTestCase {
       "temperature": 0, "top_p": 0.5, "top_k": 0, "stop_sequences": ["END"],
       "provider": ["zdr": true, "data_collection": "deny"],
       "output_config": ["effort": "low"], "metadata": ["user_id": nil],
+      "session_id": "thread-7",
     ])
     XCTAssertEqual(value.usage?.cacheReadInputTokens, 11)
     XCTAssertEqual(value.aipay.costUUsd, "17")

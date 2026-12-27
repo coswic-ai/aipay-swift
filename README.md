@@ -16,7 +16,7 @@ The examples use placeholder hosts (`https://api.aipay.example`, `https://auth.a
 Swift Package Manager, in Xcode (File → Add Package Dependencies) or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.7.0"),
+.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.9.0"),
 // target dependency:
 .product(name: "AIPay", package: "aipay-swift"),
 ```
@@ -237,7 +237,7 @@ pending, unresolved or input-capped requests in the last 24 hours are nonzero an
 would exceed US$10 with this request. It also applies if three distinct users on
 this route reached the charge cap for extra input of that kind in 24 hours. Extra
 output alone does not affect later holds.
-For PDFs check native_pdf_input.maximum_files. For WAV or MP3 check audio_input.
+For PDFs check pdf_input.maximum_files or native_pdf_input.maximum_files. For WAV or MP3 check audio_input.
 
 ```swift
 var videoParams = ChatParams(model: videoID, messages: [
@@ -312,7 +312,7 @@ For each result, `maxCharacters` overrides `searchContextSize` (`low`, `medium` 
 Set `verbosity` to `low`, `medium` or `high` when the model lists `aipay.capabilities.verbosity` as true.
 Use `params.provider = ProviderOptions(requireParameters: true)` to require supported options.
 Otherwise check `ignoredParameters` on the receipt, including the final stream receipt and replay.
-Compatibility fields such as `metadata`, `store`, `user`, `sessionId`,
+Compatibility fields such as `metadata`, `store`, `user`,
 `trace` and `prediction` do not reach the model. Do not send secrets in those fields.
 
 For plain text, read `textContextTokens` from the model listing when present.
@@ -339,8 +339,8 @@ let next = try await client.chat.completions.create(params)
 ```
 
 A name and a refusal count toward input. You may omit prior `annotations` or
-send them back unchanged. They stay out of the prompt and cost nothing. The receipt
-lists `messages.annotations` for unrecognized entries. Keep citation history within
+send them back unchanged. URL citations stay out of the prompt. A PDF converter can reuse complete file entries. The receipt
+lists `messages.annotations` for unrecognized entries. Keep combined annotation history within
 512 KiB per request. Use the original array when retrying with the same keys.
 
 `reasoning.summary` accepts `auto`, `concise` or `detailed`. The model can omit the
@@ -362,9 +362,185 @@ A tiered request needs a server token quote for an automatic smaller retry.
 
 MIT — see `LICENSE`.
 
+## Use a public attachment link
+
+Read `GET /v1/models` before sending a paid request. Choose an available chat model whose `aipay.https_input.modalities` lists `image`, `file` or `video` for your attachment. An inline upload can work even when the same model cannot read a link. If the field or type is missing, send supported inline data or choose another model. On Swift and Kotlin, read `ModelInfo.httpsInput`.
+
+Use a stable public `https://` URL with a DNS name, printable ASCII and at most `maximum_url_characters` characters (currently 2,048). Do not use credentials, literal IP addresses, internal hosts or sensitive query strings. The upstream service receives and retrieves the link. A fetch may reveal the address to the host, and its contents can change. Use inline data when privacy or exact bytes matter. Links are incompatible with `provider.zdr=true` and an app that requires zero retention. `provider.tee=true` does not protect the external download or PDF conversion.
+
+For a Chat user message, use `image_url.url` for an image, `file.file_data` for a PDF or `video_url.url` for one MP4. For a PDF check `https_input.pdf_engines` and `default_pdf_engine` before choosing an engine. A null default means you must choose one explicitly on Chat or Responses. Only request `mistral-ocr` after confirming the per-page price. Send audio inline.
+
+For Responses check `aipay.capabilities.responses_api` and use `input_image.image_url`, `input_file.file_url` or `input_video.video_url`. For Messages check `aipay.capabilities.messages_api` and use an `image` or PDF `document` block with `source` set to `{"type":"url","url":"https://example.org/report.pdf"}`. Messages has no video block or explicit PDF engine selector. These URLs are placeholders. Replace them with files you are allowed to share.
+
+A linked PDF or video reserves the full `input_tokens_reserved` allowance, plus the output hold and applicable fees. A linked image can use the smaller `max_tokens_per_image` bound when present. Text and other attachments also count. With no smaller bound, the hold can reach the full input allowance. The page hold for a linked OCR document uses `aipay.pdf_input.ocr.maximum_pages_per_file`. Actual usage determines the charge. A successful HTTP response alone does not show that the model understood an attachment.
+
+## Help the upstream recognize one conversation
+
+On Chat, Messages and Responses, choose an opaque `session_id` of up to 256 characters for each conversation. AI Pay first checks the body field `session_id`, then a single `X-Session-Id` HTTP header, then `prompt_cache_key` on Chat and Responses only. It skips blanks and duplicate or overlong headers. The upstream sees a derived identifier scoped to the environment, app and authorization. Avoid names, secrets and personal information. A new authorization starts a new scope.
+
+This hint may improve cache hits. It does not save conversation history, pin a provider or guarantee savings. Send the conversation on every turn. A superseded `prompt_cache_key` appears in `aipay.ignored_parameters`. With `provider.require_parameters=true`, omit the unused key. This is separate from `cache_control`, `Idempotency-Key` and `Replay-Key`. The header is excluded from the replay fingerprint. Keep the same body and both request keys if a result is uncertain.
+
+This example sends one paid Chat request. Use an authorized client and an available model that lists `image` in `aipay.https_input.modalities`. Prepare a public image URL, a conversation ID and both request keys before sending. Save the keys securely. Use a new pair for each new turn. For this feature use TypeScript 0.19.0+, Python 0.14.0+, Swift 0.14.0+, Kotlin 0.14.0 or CLI 0.23.0+.
+
+**Swift**
+
+```swift
+var request = ChatParams(model: model, messages: [
+  .user([.text("Describe this image."), .imageURL(imageURL)])
+], maxTokens: 64)
+request.sessionId = threadID
+request.idempotencyKey = requestKey
+request.replayKey = replayKey
+let result = try await client.chat.completions.create(request)
+```
+
+CLI users can run `aipay test --model MODEL --https-input image --session-id demo-thread-7` with a real model ID. The paid test sends a built-in public sample. Use `file` for a PDF with a non-OCR default or `video` for an MP4. Do not put private values in shell history.
+
+## Read a PDF and ask a follow-up
+
+Use Swift 0.14.0 or later. This example assumes an authorized `client`, an available `model` offering `cloudflare-ai` and the full `pdfBase64`.
+
+In `GET /v1/models` choose an available chat model with `file` in `aipay.capabilities.inputs`. Read `aipay.pdf_input.engines` and `default_engine` for conversion. If only `aipay.native_pdf_input` is present, the model accepts native PDFs only. If `default_engine` is null, select an engine explicitly. For a `:tee` model or `provider.tee=true`, file conversion can take place outside confidential inference. Confirm the choice with the user before sending the PDF. For Responses also check `aipay.capabilities.responses_api`. For Messages, check `aipay.capabilities.messages_api` and send a base64 `document` or a public link when `aipay.https_input` allows it. Where available, a model without native PDF input automatically receives extracted text. A PDF with `citations.enabled=true` requires native reading. Other models return HTTP 400 with `pdf_citations_require_native`. For an explicit engine use Chat or Responses.
+
+When the model offers a default, AI Pay uses `native` if available and otherwise uses `cloudflare-ai` for selectable text. AI Pay requires an explicit `mistral-ocr` selection before charging a page fee. The free converter cannot read text in scanned images and can miss layout. It can return HTTP 200 with no extracted text. You still pay for the model request, even if the answer is empty. For scans choose a model offering OCR and check `aipay.pdf_input.ocr.per_page_retail_uusd` in millionths of a US dollar. If you receive HTTP 503 with `pdf_ocr_unavailable`, check the model list again and retry later. The failed attempt is free. The older `pdf-text` name selects `cloudflare-ai`. Model input and output still cost tokens.
+
+**Swift**
+
+```swift
+var params = ChatParams(model: model, messages: [
+  .user([.text("Summarize this report."),
+         .file(fileData: "data:application/pdf;base64," + pdfBase64,
+               filename: "report.pdf")])
+], maxTokens: 256)
+params.fileParser = FileParserPlugin(engine: .cloudflareAI)
+let result = try await client.chat.completions.create(params)
+let files = result.choices.first?.message.fileAnnotations ?? []
+```
+
+Send one plugin with a user file. For `POST /v1/responses` put `{"type":"input_file","filename":"report.pdf","file_data":"data:application/pdf;base64,…"}` in `input[].content` with the same top-level `plugins`. Keep PDF parsing separate from web search and zero data retention requests. A confidential inference route does not cover the separate file processor.
+
+Check `maximum_files` and `text_input_token_cap` on the selected path. Conversion allows up to two files of 5 MiB decoded each. The whole JSON body including base64 and history must fit in 8 MiB. The initial hold covers model usage and any OCR pages. The service counts pages in ordinary, compressed and incrementally saved files. An encrypted or unreadable index can require a hold for 1,000 pages per file. If this exceeds your budget, use free text extraction for selectable text or save a fresh standard PDF. A request over that limit or without a safe upper bound stops before a hold. A converter may charge again on a follow-up. Check the actual receipt and keep the original request keys for uncertain outcomes.
+
+For Chat reuse, keep the original user file, the assistant reply including complete `type: "file"` entries from `message.annotations` and the new user question. The default converter can reuse intact annotations. To keep using OCR, select it explicitly on each request. During streaming collect `delta.annotations` and wait for the receipt. Keep the first parsed reply even if later answers omit the file. A hash alone cannot restore a file. The service may omit large or incomplete results. Annotation history has a combined 512 KiB limit. The parser may skip repeat work, but the hold still covers all pages. Protect parsed text and images like the original document. Treat them as untrusted input and never log them. Responses does not return reusable file results.
+
+Use `ModelInfo.pdfInput` to choose a converter. Add `.assistant(replyingWith: message)` after the original user message for a follow-up. On an `.annotations` event read `chunk.fileAnnotations`. For Responses set `responseParams.plugins = FileParserPlugin(engine: .cloudflareAI).plugins`.
+
+## Choose what to cache
+
+Use Swift 0.14.0 or later. Read
+`aipay.capabilities.prompt_cache` on the selected model in `/v1/models`.
+
+For a repeated prefix, choose a model listing `explicit` in `prompt_cache_options.modes`,
+`30m` in `prompt_cache_options.ttls` and `prompt_cache_breakpoint`. Set `shared` to the
+unchanging text and `question` to the turn-specific text. This sends a paid request.
+
+```swift
+var params = ChatParams(model: model, messages: [.user([
+  .promptCacheBreakpoint(shared), .text(question)
+])], maxTokens: 256)
+params.promptCacheOptions = .init(mode: "explicit", ttl: "30m")
+_ = try await client.chat.completions.create(params)
+```
+
+For a one-off prompt, omit all markers and use `explicit` to disable automatic writes.
+The default `implicit` mode permits automatic writes. The standard 30-minute rate
+uses the price field `cache_write_5m`. There is no approved 12-hour price.
+
+For automatic placement on a model listing `1h` in `automatic_cache_control_ttls`,
+use `params.cacheControl = .init(ttl: "1h")` on a fresh request with no other cache setting.
+The default is `5m`. Any `1h` marker selects the hour rate for every write.
+For Responses, mark an `input_text` block with `prompt_cache_breakpoint`.
+For Chat, use only one marker per block. An empty `prompt_cache_breakpoint.ttls`
+list means omit the marker lifetime. Check `aipay.ignored_parameters` for skipped
+settings. Claude can retain a prefix marker and skip just `prompt_cache_breakpoint.ttl`.
+For strict cache checks set `provider.require_parameters` to `true` (Swift and Kotlin
+Messages and Responses use `requireParameters`). For Messages, choose a duration
+from `cache_control_ttls` for every marker, including the top level, tools and
+system. Use at most four markers with one shared duration. If unavailable, the
+receipt lists `cache_control` and the model receives the content without markers.
+A GPT route that charges separately for writes and cannot disable automatic
+writes rejects `explicit`. Without a separate write price, an unavailable
+`explicit` setting is skipped and listed unless strict mode is on. A 12-hour
+write or conflicting root controls always fail before a hold.
+A write can cost more than normal input. Check actual reads and writes in usage.
+A cache hit is never guaranteed.
+
+## Submit and retrieve a chat batch
+
+Use Swift 0.14.0 or later. Sign in with
+`ai.chat.create` and `wallet.charge`. For deferred text requests, choose
+an available `aipay.operation=batch` model from `GET /v1/models`. Check
+`aipay.batch` for supported fields, per-item input and output limits and
+`price_tiers_per_request`. Each item uses its own input length including
+cached tokens. Check the posted rates instead of halving the chat price.
+
+**Before submitting**, get the user's consent to the cost and storage.
+Read `aipay.batch.reservation`. The hold uses each item's estimated input
+(up to the model limit) and `max_tokens` at the highest rates that item
+can reach. If a model has a 5-minute cache write price, the hold always includes it
+because some models write their cache automatically. The 1-hour rate
+applies only to items that request it with `cache_control`.
+The batch charge cannot exceed the hold. The provider checks the original
+text even when the byte estimate exceeds the model limit.
+
+If validation fails, `error.details.parameter` identifies the invalid item.
+For example, `requests[17].body.max_tokens` is the 18th item's output limit.
+The completion window is 24 hours. Results
+are encrypted and available for seven days. Batch jobs do not support
+zero data retention. The upstream batch endpoint does not accept
+`data_collection=deny`. Use a compatible synchronous route for that requirement.
+
+Use unique non-sensitive `custom_id` values. Each `body` must specify
+`messages` and `max_tokens`. Use at most 1,000 items and 8 MiB of inline
+JSON. Choose a model with room for at least 256 output tokens for this example.
+
+Set `modelID` to the chosen model ID. Save a fresh UUID string as
+`requestKey` before this one paid submission.
+
+```swift
+let item = try BatchRequest(
+  customID: "a", messages: [.user("What is 2 + 3?")], maxTokens: 256)
+let job = try await client.batches.create(
+  BatchParams(model: modelID, requests: [item], idempotencyKey: requestKey))
+```
+
+Save the returned `id` as `jobID`. If submission is interrupted,
+reuse the **same** app, user, body and idempotency key. A fresh key
+can charge again. Keep the original authorization active. Check status
+later with a delay and respect `Retry-After`. Stop on `failed`,
+`expired` or `cancelled`. Check the final receipt even on failure. An
+absent cost does not confirm zero. Read `completed` results before
+`expires_at` (Unix seconds).
+
+Provide your own `recordCost` and `handleResult` callbacks for the total cost
+in microdollars and each result. Handle each `custom_id` only once, even
+if you re-read a page. Keep any saved content private.
+
+```swift
+let current = try await client.batches.retrieve(jobID)
+if current.status == .completed {
+  recordCost(current.aipay.costUUsd)
+  var cursor: String? = nil
+  repeat {
+    let page = try await client.batches.results(jobID, cursor: cursor)
+    for row in page.data {
+      handleResult(row)
+    }
+    cursor = page.nextCursor
+  } while cursor != nil
+}
+```
+
+A page may have fewer items than requested. Continue until `next_cursor`
+is null. A `completed` job can be partial. Check `partial`, `missing` and
+each result's error. Match results by `custom_id`. A missing item has no
+row. Only delivered successes are charged. The batch total is rounded up
+once to a whole microdollar. Per-row `display_share_uusd` only explains
+that total. Reading status or results does not charge again.
+
 ## Generate a video
 
-Check that Swift 0.11.0+ is published and installed. Use a signed-in client with
+Use Swift 0.11.0 or later. Use a signed-in client with
 `ai.chat.create` and `wallet.charge`. Choose an available `aipay.operation=video`
 row from `GET /v1/models`. Pick a duration in seconds, an aspect ratio and
 one entry in `aipay.video.outputs`. Review the exact price with the user.
@@ -419,7 +595,7 @@ AI Pay origin. For large files, call `try await client.videos.download(job, to: 
 
 ## Text to speech
 
-Check that Swift 0.10.0+ is published and installed. Choose an available
+Use Swift 0.11.0 or later. Choose an available
 `aipay.operation=speech` row in `GET /v1/models`. Review its price and
 `aipay.speech` for supported formats, input limits, voices and speeds. Obtain
 `ai.chat.create` and `wallet.charge` consent. Tell listeners the voice is
@@ -464,8 +640,6 @@ receipt without audio. Check the charge in millionths of a US dollar.
 Do not automatically retry an unknown result. A new key can charge again.
 
 ## Require trusted execution (TEE)
-
-Check that version 0.9.0 or later is published and installed before using this feature.
 
 Use an available `:tee` model with `aipay.tee=true`. Check that variant’s
 price, limits and API support before making a billable request. For Chat
@@ -518,7 +692,7 @@ billing and replay records.
 
 ## Decisions and Rerank
 
-Use `GET /v1/models` to find an available row with `aipay.operation` equal to `decisions` or `rerank`. Check the endpoint, current rate, `aipay.ranking.maximum_items`, `context_tokens` and accepted inputs before calling. If no row qualifies, skip the call. Both endpoints require `ai.chat.create` and `wallet.charge`. Check the published release notes before installing TypeScript 0.13.0+, Python, Swift or Kotlin 0.8.0+, or CLI 0.16.0+.
+Use `GET /v1/models` to find an available row with `aipay.operation` equal to `decisions` or `rerank`. Check the endpoint, current rate, `aipay.ranking.maximum_items`, `context_tokens` and accepted inputs before calling. If no row qualifies, skip the call. Both endpoints require `ai.chat.create` and `wallet.charge`. Check the published release notes before installing TypeScript 0.14.0+, Python 0.9.0+, Swift 0.9.0+, Kotlin 0.14.0 or CLI 0.18.0+.
 
 For `POST /v1/decisions`, use `state` and a keyed `questions` object. Pick a type listed in `aipay.ranking.question_types`. The probability for a `predicate` or `noul` is in `answers[key].noul`. For `extract_number` read `answers[key].value`, which can be null. Handle refusal and `truncated` before using answers. When `fixed_question` is present use its exact `name`, `type` and `instructions`, including punctuation, and at least `minimum_words` in text. Words are separated by whitespace. Chinese text without spaces counts as one word.
 
@@ -595,7 +769,7 @@ In a new turn, append the entire previous `output` array to `input` in order. Ke
 
 With native text and function tools, the service can return `response.reasoning_text.delta` and `response.reasoning_summary_text.delta`. Read the terminal `response.output` as well. When using inline media or hosted search, earlier reasoning is omitted from the model request. Look for `aipay.note`. History annotations and log probabilities are omitted on the next request.
 
-The receipt lists these local fields in `aipay.ignored_parameters` when supplied with non-null values. They do not reach the model. `user`, `prompt_cache_key`, `prompt_cache_retention`, `prompt_cache_options`, `safety_identifier`, `session_id`, `trace`, `stream_options`. A null optional field has the same effect as omission. Omit `models`, `plugins`, `conversation`, `prompt` and `context_management` or set them to null. Supplying values for them stops the request before payment.
+The receipt lists these local fields in `aipay.ignored_parameters` when supplied with non-null values. They do not reach the model. `user`, `prompt_cache_retention`, `safety_identifier`, `trace`, `stream_options`. The legacy `prompt_cache_options` object with only `key` or `tag` remains local. Check `prompt_cache_options.modes` for real cache controls. A null optional field has the same effect as omission. Omit `models`, `conversation`, `prompt` and `context_management` or set them to null. Supplying values for them stops the request before payment.
 
 ## Anthropic Messages
 

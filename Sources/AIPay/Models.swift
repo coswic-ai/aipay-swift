@@ -53,6 +53,11 @@ public struct ModelCapabilities: Sendable, Equatable {
   public var exaDefaultMaxCharacters: Int? { raw["web_search"]?["exa"]?["default_max_characters"]?.intValue }
   public var exaMaxInputTokensPerRound: Int? { raw["web_search"]?["exa"]?["max_input_tokens_per_round"]?.intValue }
   public var samplingParameters: [String] { raw["sampling_parameters"]?.stringArray ?? [] }
+  public var automaticCacheControlTTLs: [String] { raw["prompt_cache"]?["automatic_cache_control_ttls"]?.stringArray ?? [] }
+  public var promptCacheModes: [String] { raw["prompt_cache"]?["prompt_cache_options"]?["modes"]?.stringArray ?? [] }
+  public var promptCacheTTLs: [String] { raw["prompt_cache"]?["prompt_cache_options"]?["ttls"]?.stringArray ?? [] }
+  public var supportsPromptCacheBreakpoint: Bool { raw["prompt_cache"]?["prompt_cache_breakpoint"]?["mode"]?.stringValue == "explicit" }
+  public var promptCacheBreakpointTTLs: [String] { raw["prompt_cache"]?["prompt_cache_breakpoint"]?["ttls"]?.stringArray ?? [] }
   public var cacheControlTTLs: [String] { raw["prompt_cache"]?["cache_control_ttls"]?.stringArray ?? [] }
   /// A missing catalog fact is unknown. Only offer an off switch if canDisableReasoning is true.
   public var reasoningMandatory: Bool? { raw["reasoning"]?["mandatory"]?.boolValue }
@@ -228,5 +233,26 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
     supportsZeroDataRetention = a["supports_zero_data_retention"]?.boolValue
     tee = a["tee"]?.boolValue
     raw = json
+  }
+}
+
+/// Public links are fetched upstream. Use inline data for zero data retention.
+public struct HttpsInput: Sendable, Equatable {
+  public let raw: JSONValue
+  public var modalities: [String] { raw["modalities"]?.stringArray ?? [] }
+  public var maximumUrlCharacters: Int? { raw["maximum_url_characters"]?.intValue }
+  public var inputTokensReserved: Int? { raw["input_tokens_reserved"]?.intValue }
+  public var maxTokensPerImage: Int? { raw["max_tokens_per_image"]?.intValue }
+  public var zeroDataRetention: Bool? { raw["zero_data_retention"]?.boolValue }
+  public var pdfEngines: [PdfEngine] {
+    raw["pdf_engines"]?.arrayValue?.compactMap { $0.stringValue.flatMap(PdfEngine.init(rawValue:)) } ?? []
+  }
+  public var defaultPdfEngine: PdfEngine? { raw["default_pdf_engine"]?.stringValue.flatMap(PdfEngine.init(rawValue:)) }
+}
+
+extension ModelInfo {
+  public var httpsInput: HttpsInput? {
+    guard let data = raw["aipay"]?["https_input"], data.objectValue != nil else { return nil }
+    return HttpsInput(raw: data)
   }
 }

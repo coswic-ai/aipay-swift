@@ -24,25 +24,42 @@ public struct ChatOpenValue: RawRepresentable, Sendable, Hashable, Codable, Expr
   }
 }
 
+/// Enable automatic breakpoints where the model lists automaticCacheControlTTLs.
+public struct CacheControl: Encodable, Sendable, Equatable {
+  public let type = "ephemeral"
+  public var ttl: ChatOpenValue?
+  public init(ttl: ChatOpenValue? = nil) { self.ttl = ttl }
+}
+
+/// Use explicit mode with no markers to disable automatic writes on supported routes.
+public struct PromptCacheOptions: Encodable, Sendable, Equatable {
+  public var mode: ChatOpenValue?
+  public var ttl: ChatOpenValue?
+  public init(mode: ChatOpenValue? = nil, ttl: ChatOpenValue? = nil) {
+    self.mode = mode
+    self.ttl = ttl
+  }
+}
+
 /// One part of a multi-part user message.
 ///
 /// Which models accept images, audio and PDF comes from `models.list()` (`aipay.capabilities`,
-/// `audio_input`, `native_pdf_input`); a model that cannot take a part refuses it with 400 before
+/// `audio_input`, `pdf_input`, `native_pdf_input`); a model that cannot take a part refuses it with 400 before
 /// anything is charged.
 public enum ChatContentPart: Sendable, Equatable {
   /// Put one ephemeral cache breakpoint on a part. Use a published cacheControlTTLs value (default 5m).
   indirect case cached(ChatContentPart, ttl: ChatOpenValue? = nil)
+  /// Mark this text as the end of the shared prefix. Omit ttl for a converted breakpoint.
+  case promptCacheBreakpoint(String, ttl: ChatOpenValue? = nil)
   case text(String)
-  /// An inline image. `url` must be a `data:image/...;base64,...` URL: https image URLs are refused
-  /// before any hold (the gateway never fetches user-supplied URLs). `detail`: `low`, `high` or `auto`.
+  /// Image data URL, or a public HTTPS link on a route listing image in httpsInput.
   case imageURL(String, detail: ChatOpenValue? = nil)
   /// One inline audio clip: base64 without a `data:` prefix. Formats per the model's
   /// `aipay.audio_input.formats` (currently wav and mp3).
   case inputAudio(data: String, format: ChatOpenValue)
-  /// One inline MP4 data URL. Check the selected model's video_input before sending.
+  /// One MP4 data URL, or a public HTTPS link on a route listing video in httpsInput.
   case videoURL(String)
-  /// One inline PDF (`data:application/pdf;base64,...`), only on models that publish
-  /// `native_pdf_input`. Check the model's maximum_files.
+  /// A PDF data URL or, where httpsInput.pdfEngines permits, a public HTTPS link.
   case file(fileData: String, filename: String? = nil)
 }
 
@@ -50,6 +67,8 @@ extension ChatContentPart: Encodable {
   private enum Keys: String, CodingKey {
     case type, text, url, detail, data, format, filename, ttl
     case cacheControl = "cache_control"
+    case mode
+    case promptCacheBreakpoint = "prompt_cache_breakpoint"
     case imageURL = "image_url"
     case videoURL = "video_url"
     case inputAudio = "input_audio"
@@ -61,14 +80,21 @@ extension ChatContentPart: Encodable {
     var container = encoder.container(keyedBy: Keys.self)
     switch self {
     case .cached(let part, let ttl):
-      if case .cached = part {
+      switch part {
+      case .cached, .promptCacheBreakpoint:
         throw EncodingError.invalidValue("cache_control", .init(
           codingPath: encoder.codingPath, debugDescription: "Only one cache breakpoint per content part"))
+      default: break
       }
       try part.encode(to: encoder)
       var control = container.nestedContainer(keyedBy: Keys.self, forKey: .cacheControl)
       try control.encode("ephemeral", forKey: .type)
       try control.encodeIfPresent(ttl, forKey: .ttl)
+    case .promptCacheBreakpoint(let value, let ttl):
+      try ChatContentPart.text(value).encode(to: encoder)
+      var marker = container.nestedContainer(keyedBy: Keys.self, forKey: .promptCacheBreakpoint)
+      try marker.encode("explicit", forKey: .mode)
+      try marker.encodeIfPresent(ttl, forKey: .ttl)
     case .text(let text):
       try container.encode("text", forKey: .type)
       try container.encode(text, forKey: .text)
@@ -272,11 +298,14 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   public var reasoningContent: String?
   public var reasoningDetails: [ChatReasoningDetail]?
   public var annotations: [ChatCitation]?
+  /// Reuse with the original user PDF and an explicit converter.
+  public var fileAnnotations: [FileAnnotation]?
 
   public init(
     role: ChatRole, content: Content?, toolCalls: [ChatToolCall]? = nil, toolCallId: String? = nil,
     reasoning: String? = nil, reasoningContent: String? = nil, reasoningDetails: [ChatReasoningDetail]? = nil,
-    annotations: [ChatCitation]? = nil, name: String? = nil, refusal: String? = nil
+    annotations: [ChatCitation]? = nil, name: String? = nil, refusal: String? = nil,
+    fileAnnotations: [FileAnnotation]? = nil
   ) {
     self.role = role
     self.name = name
@@ -288,6 +317,7 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     self.reasoningContent = reasoningContent
     self.reasoningDetails = reasoningDetails
     self.annotations = annotations
+    self.fileAnnotations = fileAnnotations
   }
 
   public static func developer(_ text: String, name: String? = nil) -> ChatMessage {
@@ -312,7 +342,7 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     ChatMessage(
       role: .assistant, content: message.content.map { .text($0) }, toolCalls: message.toolCalls,
       reasoning: message.reasoning, reasoningDetails: message.reasoningDetails,
-      annotations: message.annotations, refusal: message.refusal)
+      annotations: message.annotations, refusal: message.refusal, fileAnnotations: message.fileAnnotations)
   }
 
   private enum Keys: String, CodingKey {
@@ -340,14 +370,18 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     try container.encodeIfPresent(reasoning, forKey: .reasoning)
     try container.encodeIfPresent(reasoningContent, forKey: .reasoningContent)
     try container.encodeIfPresent(reasoningDetails, forKey: .reasoningDetails)
-    try container.encodeIfPresent(annotations?.map { citation -> JSONValue in
+    var history = (annotations ?? []).map { citation -> JSONValue in
       var fields: [String: JSONValue] = ["url": .string(citation.url)]
       if let title = citation.title { fields["title"] = .string(title) }
       if let content = citation.content { fields["content"] = .string(content) }
       if let start = citation.startIndex { fields["start_index"] = .number(Double(start)) }
       if let end = citation.endIndex { fields["end_index"] = .number(Double(end)) }
       return .object(["type": .string("url_citation"), "url_citation": .object(fields)])
-    }, forKey: .annotations)
+    }
+    if let fileAnnotations { history.append(contentsOf: fileAnnotations.map(\.raw)) }
+    if annotations != nil || fileAnnotations != nil {
+      try container.encode(history, forKey: .annotations)
+    }
   }
 }
 
@@ -401,10 +435,11 @@ func inferenceModel(_ model: String, tee: Bool, chat: Bool = false) -> String {
   return tee && !id.hasSuffix(":tee") ? id + ":tee" : id
 }
 
-func inferenceProvider(_ privacy: ProviderPrivacy?, tee: Bool) -> JSONValue? {
-  guard tee else { return privacy?.json }
+func inferenceProvider(_ privacy: ProviderPrivacy?, tee: Bool, requireParameters: Bool?) -> JSONValue? {
+  guard tee || requireParameters != nil else { return privacy?.json }
   var values = privacy?.json.objectValue ?? [:]
-  values["tee"] = .bool(true)
+  if tee { values["tee"] = .bool(true) }
+  if let requireParameters { values["require_parameters"] = .bool(requireParameters) }
   return .object(values)
 }
 
@@ -491,11 +526,15 @@ public struct ChatParams: Sendable, Equatable {
   public var webSearch: WebSearchOptions?
   /// Legacy plugin. Use only one search form.
   public var plugins: [WebSearchPlugin]?
+  /// Use one file parser without web search. Omit for native or free extraction.
+  public var fileParser: FileParserPlugin?
   public var verbosity: String?
   public var provider: ProviderOptions?
   public var metadata: [String: String]?
   public var user: String?
   public var store: Bool?
+  public var cacheControl: CacheControl?
+  public var promptCacheOptions: PromptCacheOptions?
   public var promptCacheKey: String?
   public var sessionId: String?
   public var trace: [String: JSONValue]?
@@ -628,6 +667,18 @@ public struct WebSearchPlugin: Sendable, Equatable, Encodable {
 }
 
 /// The JSON body of POST /v1/chat/completions.
+private enum ChatPlugins: Encodable {
+  case search([WebSearchPlugin])
+  case files(FileParserPlugin)
+
+  func encode(to encoder: any Encoder) throws {
+    switch self {
+    case .search(let web): try web.encode(to: encoder)
+    case .files(let parser): try parser.plugins.encode(to: encoder)
+    }
+  }
+}
+
 struct ChatRequestBody: Encodable {
   let params: ChatParams
   let stream: Bool
@@ -644,6 +695,8 @@ struct ChatRequestBody: Encodable {
     case metadata
     case user
     case store
+    case cacheControl = "cache_control"
+    case promptCacheOptions = "prompt_cache_options"
     case promptCacheKey = "prompt_cache_key"
     case sessionId = "session_id"
     case trace
@@ -696,12 +749,19 @@ struct ChatRequestBody: Encodable {
       for tool in params.tools ?? [] { try tools.encode(tool) }
       if let search = params.webSearch { try tools.encode(WebSearchTool(parameters: search)) }
     }
-    try c.encodeIfPresent(params.plugins, forKey: .plugins)
+    if params.fileParser != nil && (params.plugins != nil || params.webSearch != nil) {
+      throw EncodingError.invalidValue("plugins", .init(
+        codingPath: encoder.codingPath, debugDescription: "Use file parsing and web search in separate requests"))
+    }
+    let plugins = params.fileParser.map(ChatPlugins.files) ?? params.plugins.map(ChatPlugins.search)
+    try c.encodeIfPresent(plugins, forKey: .plugins)
     try c.encodeIfPresent(params.verbosity, forKey: .verbosity)
     try c.encodeIfPresent(params.provider, forKey: .provider)
     try c.encodeIfPresent(params.metadata, forKey: .metadata)
     try c.encodeIfPresent(params.user, forKey: .user)
     try c.encodeIfPresent(params.store, forKey: .store)
+    try c.encodeIfPresent(params.cacheControl, forKey: .cacheControl)
+    try c.encodeIfPresent(params.promptCacheOptions, forKey: .promptCacheOptions)
     try c.encodeIfPresent(params.promptCacheKey, forKey: .promptCacheKey)
     try c.encodeIfPresent(params.sessionId, forKey: .sessionId)
     try c.encodeIfPresent(params.trace, forKey: .trace)

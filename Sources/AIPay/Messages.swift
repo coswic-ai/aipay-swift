@@ -16,7 +16,10 @@ public struct MessagesParams: Sendable {
   public var stopSequences: [String]?
   public var outputConfig: JSONValue?
   public var metadata: JSONValue?
+  public var sessionId: String?
   public var provider: ProviderPrivacy?
+  /// Reject unsupported cache settings before a hold.
+  public var requireParameters: Bool?
   /// Select the separately priced :tee variant alongside any provider restrictions.
   public var tee: Bool = false
   public var idempotencyKey: String?
@@ -44,7 +47,8 @@ public struct MessagesParams: Sendable {
     body["stop_sequences"] = stopSequences.map { .array($0.map(JSONValue.string)) }
     body["output_config"] = outputConfig
     body["metadata"] = metadata
-    body["provider"] = inferenceProvider(provider, tee: tee)
+    body["session_id"] = sessionId.map(JSONValue.string)
+    body["provider"] = inferenceProvider(provider, tee: tee, requireParameters: requireParameters)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     return try encoder.encode(body)

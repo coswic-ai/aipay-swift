@@ -160,7 +160,9 @@ public struct ChatStream: AsyncSequence, Sendable {
         events.append(.reasoning(reasoning, details: details, chunk: chunk))
       }
       if let audio = delta.audio { events.append(.audio(audio, chunk: chunk)) }
-      if let links = delta.annotations, !links.isEmpty { events.append(.annotations(links, chunk: chunk)) }
+      if let links = delta.annotations, !links.isEmpty || !chunk.fileAnnotations.isEmpty {
+        events.append(.annotations(links, chunk: chunk))
+      }
       if let toolCalls = delta.toolCalls, !toolCalls.isEmpty { events.append(.toolCalls(toolCalls, chunk: chunk)) }
       if let refusal = delta.refusal, !refusal.isEmpty { events.append(.refusal(refusal, chunk: chunk)) }
       if let content = delta.content, !content.isEmpty { events.append(.delta(content, chunk: chunk)) }
