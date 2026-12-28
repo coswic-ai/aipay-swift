@@ -547,6 +547,12 @@ public struct ChatParams: Sendable, Equatable {
   public var tools: [ChatTool]?
   /// Adds one server tool after any functions. Check capabilities.webSearchMaxUses first.
   public var webSearch: WebSearchOptions?
+  /// Include one datetime and one webFetch tool at most, alongside search or functions.
+  public var serverTools: [ServerTool]?
+  /// A step threshold of 1...30. A stop list takes precedence.
+  public var maxToolCalls: Int?
+  /// Any matching condition can end the loop.
+  public var stopServerToolsWhen: [ServerToolStop]?
   /// Legacy plugin. Use only one search form.
   public var plugins: [WebSearchPlugin]?
   /// Use one file parser without web search. Omit for native or free extraction.
@@ -612,6 +618,8 @@ extension ChatParams: CustomStringConvertible, CustomDebugStringConvertible, Cus
 
 /// Web search. Check webSearchEngines before choosing Exa. Defaults to one use.
 public struct WebSearchOptions: Sendable, Equatable, Encodable {
+  /// Omit or set to false. Uncapped searches are rejected before a hold.
+  public var allowUncappedNative: Bool?
   public var engine: String?
   public var mode: String?
   public var maxUses: Int?
@@ -635,7 +643,9 @@ public struct WebSearchOptions: Sendable, Equatable, Encodable {
   public init(engine: String? = nil, mode: String? = nil, maxUses: Int? = nil, maxResults: Int? = nil,
               maxTotalResults: Int? = nil, allowedDomains: [String]? = nil, excludedDomains: [String]? = nil,
               maxCharacters: Int? = nil, searchContextSize: String? = nil,
-              includeDomains: [String]? = nil, excludeDomains: [String]? = nil) {
+              includeDomains: [String]? = nil, excludeDomains: [String]? = nil,
+              allowUncappedNative: Bool? = nil) {
+    self.allowUncappedNative = allowUncappedNative
     self.engine = engine
     self.mode = mode
     self.maxUses = maxUses
@@ -654,6 +664,7 @@ public struct WebSearchOptions: Sendable, Equatable, Encodable {
     case maxUses = "max_uses"
     case maxResults = "max_results"
     case maxTotalResults = "max_total_results"
+    case allowUncappedNative = "allow_uncapped_native"
     case allowedDomains = "allowed_domains"
     case excludedDomains = "excluded_domains"
     case maxCharacters = "max_characters"
@@ -744,6 +755,8 @@ struct ChatRequestBody: Encodable {
     case logitBias = "logit_bias"
     case responseFormat = "response_format"
     case structuredOutputs = "structured_outputs"
+    case maxToolCalls = "max_tool_calls"
+    case stopServerToolsWhen = "stop_server_tools_when"
     case toolChoice = "tool_choice"
     case parallelToolCalls = "parallel_tool_calls"
     case topLogprobs = "top_logprobs"
@@ -776,10 +789,13 @@ struct ChatRequestBody: Encodable {
     try c.encodeIfPresent(params.logitBias, forKey: .logitBias)
     try c.encodeIfPresent(params.responseFormat, forKey: .responseFormat)
     try c.encodeIfPresent(params.structuredOutputs, forKey: .structuredOutputs)
-    if params.tools != nil || params.webSearch != nil {
+    try c.encodeIfPresent(params.maxToolCalls, forKey: .maxToolCalls)
+    try c.encodeIfPresent(params.stopServerToolsWhen.map(ServerToolStop.list), forKey: .stopServerToolsWhen)
+    if params.tools != nil || params.webSearch != nil || params.serverTools != nil {
       var tools = c.nestedUnkeyedContainer(forKey: .tools)
       for tool in params.tools ?? [] { try tools.encode(tool) }
       if let search = params.webSearch { try tools.encode(WebSearchTool(parameters: search)) }
+      for tool in params.serverTools ?? [] { try tools.encode(tool.value) }
     }
     if params.fileParser != nil && (params.plugins != nil || params.webSearch != nil) {
       throw EncodingError.invalidValue("plugins", .init(

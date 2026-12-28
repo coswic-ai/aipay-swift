@@ -227,6 +227,45 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(second.requestKeys, call.requestKeys)
   }
 
+  func testImageReadsGif() async throws {
+    let transport = MockTransport([{
+      jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs=","media_type":"image/gif"}],"aipay":\#(receiptJSON)}"#)
+    }])
+    let result = try await makeClient(transport).images.generate(model: "i", prompt: "sky")
+    XCTAssertEqual(result.data.first?.mediaType, "image/gif")
+  }
+
+  func testEditImageEncodesAllParametersAndReadsDeliveryLimits() async throws {
+    let transport = MockTransport([{
+      jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"AQI=","media_type":"image/png"}],"aipay":\#(receiptJSON)}"#)
+    }])
+    let api = makeClient(transport).images
+    let ref = ImageReference(url: "https://cdn.example.org/photo.jpg")
+    let result = try await api.generate(
+      model: "i", prompt: "sky", n: 1, aspectRatio: "1:1", outputFormat: "png", provider: .zeroDataRetention,
+      inputReferences: [ref], resolution: "1K", size: "1K", background: "transparent", seed: 0,
+      responseFormat: "url", user: "u", quality: "auto", style: "natural", moderation: "auto",
+      outputCompression: 0, stream: false, requireParameters: false,
+      imageEditDetails: [ImageEditDetail(format: "openai-images-v1", data: "opaque", id: "test")]
+    )
+    XCTAssertEqual(result.data.count, 1)
+    let sent = try XCTUnwrap(transport.requests.first)
+    XCTAssertEqual(sent.url.path, "/v1/images")
+    let recovery = try XCTUnwrap(result.requestKeys.replayKey)
+    XCTAssertEqual(sent.header("Replay-Key"), recovery)
+    let expected = #"{"model":"i","prompt":"sky","n":1,"provider":{"zdr":true,"require_parameters":false},"aspect_ratio":"1:1","output_format":"png","input_references":[{"type":"image_url","image_url":{"url":"https://cdn.example.org/photo.jpg"}}],"resolution":"1K","size":"1K","background":"transparent","seed":0,"response_format":"url","user":"u","quality":"auto","style":"natural","moderation":"auto","output_compression":0,"stream":false,"image_edit_details":[{"type":"image_edit.encrypted","format":"openai-images-v1","data":"opaque","id":"test"}]}"#
+    XCTAssertEqual(sent.json, try JSONDecoder().decode(JSONValue.self, from: Data(expected.utf8)))
+    let menu = ImageGenerationInfo(raw: [
+      "max_reference_images": 3, "seed": true, "resolutions": ["2K"],
+      "resolution_limits": [["resolution": "2K", "maximum_images": 1, "by_format": ["png": 1, "jpeg": 4]]],
+    ])
+    XCTAssertEqual(menu.maxReferenceImages, 3)
+    XCTAssertEqual(menu.seed, true)
+    XCTAssertEqual(menu.maximumImages(at: "2K"), 1)
+    XCTAssertEqual(menu.maximumImages(at: "2K", format: "jpeg"), 4)
+    XCTAssertNil(menu.maximumImages(at: "4K"))
+  }
+
   func testLargeImageAndTotalLimit() async throws {
     for extra in ["", #",{"b64_json":"AA==","media_type":"image/png"}"#] {
       let transport = MockTransport([
@@ -357,7 +396,7 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(transport.requests.first?.url.path, "/v1/embeddings")
     XCTAssertEqual(transport.requests.first?.json, ["model": "e", "input": "abc", "encoding_format": "float", "input_type": "query", "provider": ["zdr": true]])
     XCTAssertNil(vector.requestKeys.replayKey)
-    let image = try await client.images.generate(model: "i", prompt: "sky", n: 2, aspectRatio: "1:1", outputFormat: "png", provider: .zeroDataRetention)
+    let image = try await client.images.generate(model: "i", prompt: "sky", n: 2, aspectRatio: "1:1", outputFormat: "png", replayKey: generateReplayKey(), provider: .zeroDataRetention)
     XCTAssertEqual(image.data.first?.b64JSON, "AQI=")
     let request = try XCTUnwrap(transport.requests.last)
     XCTAssertEqual(request.url.path, "/v1/images")

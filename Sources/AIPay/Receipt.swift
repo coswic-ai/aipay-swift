@@ -15,6 +15,13 @@ public struct ModelAttempt: Sendable, Equatable {
 /// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
 public struct AIPayReceipt: Sendable, Equatable {
   public var model: String? { raw["model"]?.stringValue }
+  /// Missing counts are unreported. Paid search uses a separate line.
+  public var toolCallsExecuted: Int? { raw["server_tools"]?["tool_calls_executed"]?.intValue }
+  public var datetimeCalls: Int? { raw["server_tools"]?["datetime"]?["calls"]?.intValue }
+  public var webFetchCalls: Int? { raw["server_tools"]?["web_fetch"]?["calls"]?.intValue }
+  public var includesWebSearch: Bool { raw["server_tools"]?["includes_web_search"]?.boolValue == true }
+  public var datetimeFeeUSD: String? { raw["server_tools"]?["datetime"]?["fee_usd"]?.stringValue }
+  public var webFetchFeeUSD: String? { raw["server_tools"]?["web_fetch"]?["fee_usd"]?.stringValue }
   public var attempts: [ModelAttempt]? {
     guard let items = raw["attempts"]?.arrayValue else { return nil }
     let steps: [ModelAttempt] = items.compactMap { item in

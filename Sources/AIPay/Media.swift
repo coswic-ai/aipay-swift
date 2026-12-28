@@ -196,12 +196,33 @@ extension AIPayClient {
     public func generate(
       model: String, prompt: String, n: Int? = nil, aspectRatio: String? = nil, outputFormat: String? = nil,
       idempotencyKey: String? = nil, replayKey: String? = nil,
-      provider: ProviderPrivacy? = nil
+      provider: ProviderPrivacy? = nil,
+      inputReferences: [ImageReference]? = nil, resolution: String? = nil, size: String? = nil,
+      background: String? = nil, seed: Int? = nil, responseFormat: String? = nil,
+      user: String? = nil, quality: String? = nil, style: String? = nil,
+      moderation: String? = nil, outputCompression: Int? = nil, stream: Bool? = nil,
+      requireParameters: Bool? = nil, imageEditDetails: [ImageEditDetail]? = nil
     ) async throws -> ImageGenerationResult {
       guard !prompt.isEmpty, prompt.utf8.count <= 16_384, (1...10).contains(n ?? 1)
       else { throw MediaError.invalidInput }
       var payload: [String: JSONValue] = ["model": .string(model), "prompt": .string(prompt)]
-      payload["provider"] = provider?.json
+      if let seed, !(-9_007_199_254_740_991...9_007_199_254_740_991).contains(seed) {
+        throw MediaError.invalidInput
+      }
+      payload["provider"] = inferenceProvider(provider, tee: false, requireParameters: requireParameters)
+      payload["input_references"] = inputReferences.map { .array($0.map(\.json)) }
+      payload["resolution"] = resolution.map(JSONValue.string)
+      payload["size"] = size.map(JSONValue.string)
+      payload["background"] = background.map(JSONValue.string)
+      payload["seed"] = seed.map { .number(Double($0)) }
+      payload["response_format"] = responseFormat.map(JSONValue.string)
+      payload["user"] = user.map(JSONValue.string)
+      payload["quality"] = quality.map(JSONValue.string)
+      payload["style"] = style.map(JSONValue.string)
+      payload["moderation"] = moderation.map(JSONValue.string)
+      payload["output_compression"] = outputCompression.map { .number(Double($0)) }
+      payload["image_edit_details"] = imageEditDetails.map { .array($0.map(\.json)) }
+      payload["stream"] = stream.map(JSONValue.bool)
       payload["n"] = n.map { .number(Double($0)) }
       payload["aspect_ratio"] = aspectRatio.map(JSONValue.string)
       payload["output_format"] = outputFormat.map(JSONValue.string)
@@ -215,7 +236,7 @@ extension AIPayClient {
         let data = try items.map { item in
           guard let bytes = item["b64_json"]?.stringValue, validBase64(bytes, maximum: 16_777_216),
             let type = item["media_type"]?.stringValue,
-            ["image/png", "image/jpeg", "image/webp", "image/svg+xml"].contains(type)
+            ["image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml"].contains(type)
           else { throw MediaError.invalidResponse }
           let padding = bytes.hasSuffix("==") ? 2 : (bytes.hasSuffix("=") ? 1 : 0)
           decodedBytes += bytes.utf8.count / 4 * 3 - padding
@@ -295,6 +316,54 @@ public struct EmbeddingResult: Sendable {
   public let aipay: AIPayReceipt
   public let requestKeys: RequestKeys
   public let raw: JSONValue
+}
+
+/// A public HTTPS link or an inline image data URL for image editing.
+public typealias ImageReference = VideoReferenceImage
+
+/// Compatibility input only. State is ignored and strict requests reject it.
+public struct ImageEditDetail: Sendable, CustomStringConvertible {
+  let json: JSONValue
+  public var description: String { "ImageEditDetail(redacted)" }
+
+  public init(format: String, data: String, id: String? = nil) {
+    var value: [String: JSONValue] = [
+      "type": .string("image_edit.encrypted"), "format": .string(format), "data": .string(data),
+    ]
+    value["id"] = id.map(JSONValue.string)
+    json = .object(value)
+  }
+}
+
+public struct ImageGenerationInfo: Sendable, Equatable {
+  public let raw: JSONValue
+  public var maximumImages: Int? { raw["maximum_images"]?.intValue }
+  public var maxReferenceImages: Int? { raw["max_reference_images"]?.intValue }
+  public var minimumReferenceSidePixels: Int? { raw["minimum_reference_side_pixels"]?.intValue }
+  public var maximumReferenceSidePixels: Int? { raw["maximum_reference_side_pixels"]?.intValue }
+  public var maximumReferencePixels: Int? { raw["maximum_reference_pixels"]?.intValue }
+  public var maximumBodyBytes: Int? { raw["maximum_body_bytes"]?.intValue }
+  public var resolutions: [String] { raw["resolutions"]?.stringArray ?? [] }
+  public var defaultResolution: String? { raw["default_resolution"]?.stringValue }
+  public var backgrounds: [String] { raw["backgrounds"]?.stringArray ?? [] }
+  public var outputFormats: [String] { raw["output_formats"]?.stringArray ?? [] }
+  public var aspectRatios: [String] { raw["aspect_ratios"]?.stringArray ?? [] }
+  public var seed: Bool? { raw["seed"]?.boolValue }
+  public var replayKeyRequired: Bool? { raw["replay_key_required"]?.boolValue }
+
+  /// Zero means the requested format does not fit. Unknown choices return nil.
+  public func maximumImages(at resolution: String, format: String? = nil) -> Int? {
+    let tier = raw["resolution_limits"]?.arrayValue?.first { $0["resolution"]?.stringValue == resolution }
+    if let format { return tier?["by_format"]?[format]?.intValue }
+    return tier?["maximum_images"]?.intValue
+  }
+}
+
+extension ModelInfo {
+  public var imageGeneration: ImageGenerationInfo? {
+    guard let value = raw["aipay"]?["image_generation"], value.objectValue != nil else { return nil }
+    return ImageGenerationInfo(raw: value)
+  }
 }
 
 public struct GeneratedImage: Sendable {

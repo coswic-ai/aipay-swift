@@ -44,6 +44,8 @@ public struct MessagesParams: Sendable {
   public var thinking: JSONValue?
   public var tools: [JSONValue]?
   public var toolChoice: JSONValue?
+  /// Any matching condition can end the loop.
+  public var stopServerToolsWhen: [ServerToolStop]?
   public var temperature: Double?
   public var topP: Double?
   public var topK: Int?
@@ -91,6 +93,7 @@ public struct MessagesParams: Sendable {
     body["thinking"] = thinking
     body["tools"] = tools.map(JSONValue.array)
     body["tool_choice"] = toolChoice
+    body["stop_server_tools_when"] = stopServerToolsWhen.map(ServerToolStop.list)
     body["temperature"] = temperature.map(JSONValue.number)
     body["top_p"] = topP.map(JSONValue.number)
     body["top_k"] = topK.map { .number(Double($0)) }

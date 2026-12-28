@@ -1,10 +1,29 @@
 # Changelog
 
+## 0.22.0
+
+- Send reference images through `inputReferences` with `images.generate`. Read resolution, format and reference limits from the model catalog. Support size, background, seed and strict handling of unsupported preferences.
+- The SDK automatically generates both request keys for images. To supply your own recovery key, pass `replayKey` on the first request. Reuse the original payload and keys to retrieve encrypted images within 15 minutes of settlement. Omitting the size keeps the model’s default.
+
+## 0.21.0
+
+No separate release. Included in 0.22.0.
+
+- Expose `ServerToolStop`, `serverToolStopConditions` and bounded web search. Send stops on Chat and Messages, and convert them with `ServerToolStop.list` for Responses.
+
+## 0.20.0
+
+No separate release. Included in 0.22.0.
+
+- Add `ServerTool` and `ChatParams.serverTools`, Messages and Responses tool values, model capabilities and optional execution counts.
+
 ## 0.19.0
 
 - Discover Messages search limits and build dated search tools with `MessagesWebSearch`. Read optional server tool counts and preserve search blocks and citations.
 
 ## 0.18.0
+
+No separate release. Included in 0.19.0.
 
 - Initialize Chat, Messages and Responses with `models:`. Add `MessagesFallback` and typed receipt attempts. Verify the actual model on streams and keep the original limits on list requests.
 
