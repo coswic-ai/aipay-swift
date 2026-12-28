@@ -438,6 +438,10 @@ public enum ProviderPrivacy: Sendable, Equatable {
 }
 
 /// Resolve only for price lookups and response identity. The original payload is kept for replay.
+func inferenceCandidates(_ model: String?, choices: [String], tee: Bool, chat: Bool = false) -> Set<String> {
+  Set(([model].compactMap { $0 } + choices).map { inferenceModel($0, tee: tee, chat: chat) })
+}
+
 func inferenceModel(_ model: String, tee: Bool, chat: Bool = false) -> String {
   let id = chat && model.hasSuffix(":online") ? String(model.dropLast(7)) : model
   return tee && !id.hasSuffix(":tee") ? id + ":tee" : id
@@ -503,7 +507,18 @@ public struct UsageOptions: Sendable, Equatable, Encodable {
 /// Tools, response formats and modalities still require support. Check `models.list()`.
 public struct ChatParams: Sendable, Equatable {
   /// The exact id from `models.list()` (the SDK sends it unchanged).
-  public var model: String
+  /// An explicit primary takes precedence over the ordered list.
+  private(set) var primary: String?
+  public var model: String {
+    get { primary ?? models?.first ?? "" }
+    set { primary = newValue }
+  }
+  public var models: [String]?
+  var candidates: Set<String>? {
+    if models == nil && route == nil { return nil }
+    return inferenceCandidates(primary, choices: models ?? [], tee: provider?.tee == true, chat: true)
+  }
+  public var route: String?
   public var messages: [ChatMessage]
   public var maxTokens: Int?
   public var maxCompletionTokens: Int?
@@ -565,8 +580,15 @@ public struct ChatParams: Sendable, Equatable {
   /// with `idempotencyKey`.
   public var replayKey: String?
 
+  /// Uses the first name as primary without adding a separate model field.
+  public init(models: [String], messages: [ChatMessage], maxTokens: Int? = nil) {
+    self.models = models
+    self.messages = messages
+    self.maxTokens = maxTokens
+  }
+
   public init(model: String, messages: [ChatMessage], maxTokens: Int? = nil) {
-    self.model = model
+    self.primary = model
     self.messages = messages
     self.maxTokens = maxTokens
   }
@@ -692,7 +714,7 @@ struct ChatRequestBody: Encodable {
   let stream: Bool
 
   private enum Keys: String, CodingKey {
-    case model, messages, temperature, seed, stop, tools, plugins, logprobs, modalities, audio, stream
+    case model, models, route, messages, temperature, seed, stop, tools, plugins, logprobs, modalities, audio, stream
     case maxTokens = "max_tokens"
     case maxCompletionTokens = "max_completion_tokens"
     case n, usage, reasoning
@@ -729,7 +751,9 @@ struct ChatRequestBody: Encodable {
 
   func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: Keys.self)
-    try c.encode(params.model, forKey: .model)
+    try c.encodeIfPresent(params.primary, forKey: .model)
+    try c.encodeIfPresent(params.models, forKey: .models)
+    try c.encodeIfPresent(params.route, forKey: .route)
     try c.encode(params.messages, forKey: .messages)
     try c.encodeIfPresent(params.maxTokens, forKey: .maxTokens)
     try c.encodeIfPresent(params.maxCompletionTokens, forKey: .maxCompletionTokens)

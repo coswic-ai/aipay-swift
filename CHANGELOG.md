@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.0
+
+- Discover Messages search limits and build dated search tools with `MessagesWebSearch`. Read optional server tool counts and preserve search blocks and citations.
+
+## 0.18.0
+
+- Initialize Chat, Messages and Responses with `models:`. Add `MessagesFallback` and typed receipt attempts. Verify the actual model on streams and keep the original limits on list requests.
+
 ## 0.17.0
 
 - Add `uploadFile`, `listFiles`, `getFile`, `fileUsage`, `deleteFile`, `ModelInfo.fileIdInput` and `ChatContentPart.storedFile`. File storage requires a separate grant. Use a stored PDF even when its page count is unknown. The model reports the same input reserve policy as a direct attachment.

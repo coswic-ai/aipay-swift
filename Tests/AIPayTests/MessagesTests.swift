@@ -33,6 +33,32 @@ private func params() -> MessagesParams {
 }
 
 final class MessagesTests: XCTestCase {
+  func testOrderedMessagesAndAnthropicFallbacks() async throws {
+    let selected = start.replacingOccurrences(of: #""type":"message","usage""#, with: #""type":"message","model":"vendor/model","usage""#)
+    let http = MockTransport([
+      { jsonResponse(200, original) },
+      { sseResponse([sseBody([selected, openBlock, change, closeBlock, delta, stop])]) },
+    ])
+    let client = makeClient(http)
+    var m = MessagesParams(model: "first", messages: params().messages, maxTokens: 40)
+    m.fallbacks = [MessagesFallback(model: "vendor/model")]
+    m.route = "fallback"
+    let response = try await client.messages.create(m)
+    XCTAssertEqual(response.model, "vendor/model")
+    let first = try XCTUnwrap(http.requests.first?.body.flatMap(JSONValue.parse))
+    XCTAssertEqual(first["model"], "first")
+    XCTAssertEqual(first["fallbacks"], [["model": "vendor/model"]])
+    XCTAssertNil(first["models"])
+    XCTAssertEqual(first["route"], "fallback")
+    let next = MessagesParams(models: ["first", "vendor/model"], messages: m.messages, maxTokens: 40)
+    var events: [MessagesEvent] = []
+    for try await value in try await client.messages.stream(next) { events.append(value) }
+    XCTAssertEqual(events.last?.type, .messageStop)
+    let second = try XCTUnwrap(http.requests.last?.body.flatMap(JSONValue.parse))
+    XCTAssertEqual(second["models"], ["first", "vendor/model"])
+    XCTAssertNil(second["model"])
+  }
+
   func testTeeKeepsRetentionAndOnlyAcceptsVariantReceipt() async throws {
     let variant = "vendor/model:tee"
     var request = params()
@@ -57,6 +83,83 @@ final class MessagesTests: XCTestCase {
       XCTAssertEqual(http.requests.count, 1)
     }
     XCTAssertEqual(inferenceModel(variant + ":online", tee: true, chat: true), variant)
+  }
+
+  func testSearchReplyCanBeSentBackWithoutQueryOrSignatureText() async throws {
+    let blocks = #"[{"type":"thinking","thinking":"","signature":""},{"type":"server_tool_use","name":"web_search","id":"ws_1","input":{}},{"type":"redacted_thinking","data":"opaque"},{"type":"text","text":"Today","citations":[{"type":"web_search_result_location","url":"https://example.org","title":null,"encrypted_index":"","cited_text":""}]}]"#
+    let reply = #"{"type":"message","model":"vendor/model","id":"msg_1","role":"assistant","content":\#(blocks),"stop_reason":"end_turn","stop_sequence":null,"usage":\#(counts),"aipay":\#(bill)}"#
+    let http = MockTransport([{ jsonResponse(200, reply) }, { jsonResponse(200, reply) }])
+    let client = makeClient(http)
+    var p = MessagesParams(model: "vendor/model", messages: params().messages, maxTokens: 1024)
+    p.tools = [["type": "web_search", "cache_control": ["type": "ephemeral"]]]
+    let response = try await client.messages.create(p)
+    p.messages += [["role": "assistant", "content": .array(try XCTUnwrap(response.content))],
+                   ["role": "user", "content": "Tomorrow?"]]
+    _ = try await client.messages.create(p)
+    let body = try XCTUnwrap(http.requests.last?.body.flatMap(JSONValue.parse))
+    XCTAssertEqual(body["messages"]?.arrayValue?[1]["content"], JSONValue.parse(Data(blocks.utf8)))
+    XCTAssertEqual(body["tools"]?.arrayValue?.first?["cache_control"], ["type": "ephemeral"])
+  }
+
+  func testMessagesSearchAndCitations() async throws {
+    let catalog = JSONValue.parse(Data(#"{"messages_api":{"endpoint":"/v1/messages","web_search":{"types":["web_search_20250305","web_search_20260209","web_search_20260318","web_search","openrouter:web_search"],"max_uses_limit":3,"default_max_uses":1}}}"#.utf8))
+    let caps = try XCTUnwrap(ModelCapabilities(json: catalog))
+    XCTAssertEqual(caps.messagesWebSearchMaxUses, 3)
+    XCTAssertEqual(caps.messagesWebSearchDefaultUses, 1)
+    XCTAssertNil(ModelCapabilities(json: [:])?.messagesWebSearchTypes)
+    let call = #"{"type":"server_tool_use","name":"web_search","id":"a","input":{"query":"hours"}}"#
+    let result = #"{"type":"web_search_tool_result","tool_use_id":"a","content":[{"type":"web_search_result","url":"https://example.org","title":"Hours","encrypted_content":"opaque"}]}"#
+    let cite = #"{"type":"web_search_result_location","url":"https://example.org","title":"Hours","encrypted_index":"index","cited_text":"Today"}"#
+    let usage = #"{"input_tokens":3,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"server_tool_use":{"web_search_requests":1,"tool_calls_executed":2}}"#
+    let blocks = #"[\#(call),\#(result),{"type":"text","text":"Today","citations":[\#(cite)]}]"#
+    let reply = #"{"type":"message","model":"vendor/model","id":"msg_1","role":"assistant","content":\#(blocks),"stop_reason":"end_turn","stop_sequence":null,"usage":\#(usage),"aipay":\#(bill)}"#
+    let events = [
+      start, #"{"type":"content_block_start","index":0,"content_block":\#(call)}"#, closeBlock,
+      #"{"type":"content_block_start","index":1,"content_block":\#(result)}"#,
+      #"{"type":"content_block_stop","index":1}"#,
+      #"{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}"#,
+      #"{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Today"}}"#,
+      #"{"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":\#(cite)}}"#,
+      #"{"type":"content_block_stop","index":2}"#,
+      delta.replacingOccurrences(of: counts, with: usage), stop,
+    ]
+    let tools: [JSONValue] = [
+      MessagesWebSearch.v20250305.tool(maxUses: 5, allowedDomains: ["example.org"]),
+      MessagesWebSearch.v20260209.tool(blockedDomains: ["example.org"]),
+      MessagesWebSearch.v20260318.tool(),
+      ["type": "web_search", "max_uses": 2],
+      ["type": "openrouter:web_search", "parameters": ["engine": "exa"]],
+    ]
+    XCTAssertEqual(tools.compactMap { $0["type"]?.stringValue }, caps.messagesWebSearchTypes)
+    XCTAssertEqual(tools[0]["name"], "web_search")
+    XCTAssertEqual(tools[0]["max_uses"], 5)
+    XCTAssertEqual(tools[0]["allowed_domains"], ["example.org"])
+    XCTAssertEqual(tools[1]["blocked_domains"], ["example.org"])
+    XCTAssertNil(tools[2]["parameters"])
+    let history = try XCTUnwrap(JSONValue.parse(Data(blocks.utf8)))
+    for tool in tools {
+      let http = MockTransport([{ jsonResponse(200, reply) }])
+      var p = MessagesParams(model: "vendor/model", messages: params().messages, maxTokens: 128)
+      p.messages += [["role": "assistant", "content": history], ["role": "user", "content": "Again?"]]
+      p.tools = [tool]
+      let message = try await makeClient(http).messages.create(p)
+      let body = try XCTUnwrap(http.requests.first?.body.flatMap(JSONValue.parse))
+      XCTAssertEqual(body["tools"], [tool])
+      XCTAssertEqual(body["messages"], .array(p.messages))
+      XCTAssertEqual(message.content, history.arrayValue)
+      XCTAssertEqual(message.usage?.webSearchRequests, 1)
+      XCTAssertEqual(message.usage?.toolCallsExecuted, 2)
+    }
+    let data = sseBody(events)
+    let http = MockTransport([{ sseResponse([data]) }])
+    var p = MessagesParams(model: "vendor/model", messages: params().messages, maxTokens: 128)
+    p.tools = [tools[0]]
+    var seen: [MessagesEvent] = []
+    for try await value in try await makeClient(http).messages.stream(p) { seen.append(value) }
+    XCTAssertEqual(seen.count, events.count)
+    XCTAssertEqual(seen[3].contentBlock?["type"], "web_search_tool_result")
+    XCTAssertEqual(seen[7].delta?["citation"]?["encrypted_index"], "index")
+    XCTAssertEqual(seen[9].usage?.webSearchRequests, 1)
   }
 
   func testMessagesWire() async throws {

@@ -1,5 +1,12 @@
 import Foundation
 
+/// One model tried or skipped during an ordered chat request.
+public struct ModelAttempt: Sendable, Equatable {
+  public let model: String
+  public let status: String
+  public let reason: String?
+}
+
 /// The `aipay` receipt of a chat response: the same object in non-streaming responses, in the stream's
 /// receipt frame and in same-key replays.
 ///
@@ -7,6 +14,15 @@ import Foundation
 /// Names are the API's field names in lowerCamelCase, with `_uusd` written `UUsd` as in the TypeScript
 /// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
 public struct AIPayReceipt: Sendable, Equatable {
+  public var model: String? { raw["model"]?.stringValue }
+  public var attempts: [ModelAttempt]? {
+    guard let items = raw["attempts"]?.arrayValue else { return nil }
+    let steps: [ModelAttempt] = items.compactMap { item in
+      guard let id = item["model"]?.stringValue, let status = item["status"]?.stringValue else { return nil }
+      return ModelAttempt(model: id, status: status, reason: item["reason"]?.stringValue)
+    }
+    return steps.count == items.count ? steps : nil
+  }
   public var ignoredParameters: [String]? { raw["ignored_parameters"]?.arrayValue?.compactMap { $0.stringValue } }
   /// Per-request batch thresholds including cached input. The first entry is zero.
   public var batchTierAfterPromptTokens: [Int]? {

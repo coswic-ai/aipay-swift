@@ -1,8 +1,42 @@
 import Foundation
 
-/// Anthropic Messages. Native JSON blocks preserve citations, tool results and signed thinking.
-public struct MessagesParams: Sendable {
+public struct MessagesFallback: Sendable, Equatable {
   public var model: String
+
+  public init(model: String) { self.model = model }
+
+  fileprivate var value: JSONValue { .object(["model": .string(model)]) }
+}
+
+/// Native search tools for Messages. Check ModelCapabilities.messagesWebSearchTypes first.
+public enum MessagesWebSearch: String, Sendable, CaseIterable {
+  case v20250305 = "web_search_20250305"
+  case v20260209 = "web_search_20260209"
+  case v20260318 = "web_search_20260318"
+
+  /// Pass one domain list at most. The service applies the model's limit to maxUses.
+  public func tool(maxUses: Int? = nil, allowedDomains: [String]? = nil,
+                   blockedDomains: [String]? = nil) -> JSONValue {
+    var value: [String: JSONValue] = ["type": .string(rawValue), "name": "web_search"]
+    value["max_uses"] = maxUses.map { .number(Double($0)) }
+    value["allowed_domains"] = allowedDomains.map { .array($0.map(JSONValue.string)) }
+    value["blocked_domains"] = blockedDomains.map { .array($0.map(JSONValue.string)) }
+    return .object(value)
+  }
+}
+
+/// Anthropic Messages. Pass back the complete JSON blocks, including empty signatures, empty inputs and redacted thinking.
+public struct MessagesParams: Sendable {
+  /// An explicit primary takes precedence over the ordered list.
+  private var primary: String?
+  public var model: String {
+    get { primary ?? models?.first ?? "" }
+    set { primary = newValue }
+  }
+  public var models: [String]?
+  public var route: String?
+  /// Use only with a primary model, in place of models.
+  public var fallbacks: [MessagesFallback]?
   public var messages: [JSONValue]
   public var maxTokens: Int
   public var system: JSONValue?
@@ -25,17 +59,33 @@ public struct MessagesParams: Sendable {
   public var idempotencyKey: String?
   public var replayKey: String?
 
-  public init(model: String, messages: [JSONValue], maxTokens: Int) {
-    self.model = model
+  /// Uses the first name as primary without adding a separate model field.
+  public init(models: [String], messages: [JSONValue], maxTokens: Int) {
+    self.models = models
     self.messages = messages
     self.maxTokens = maxTokens
   }
 
+  public init(model: String, messages: [JSONValue], maxTokens: Int) {
+    self.primary = model
+    self.messages = messages
+    self.maxTokens = maxTokens
+  }
+
+  fileprivate var candidates: Set<String> {
+    let names = (models ?? []) + (fallbacks ?? []).map { $0.model }
+    return inferenceCandidates(primary, choices: names, tee: tee)
+  }
+
   func body(stream: Bool) throws -> Data {
     var body: [String: JSONValue] = [
-      "model": .string(model), "messages": .array(messages),
+      "messages": .array(messages),
       "max_tokens": .number(Double(maxTokens)), "stream": .bool(stream),
     ]
+    body["model"] = primary.map(JSONValue.string)
+    body["models"] = models.map { .array($0.map(JSONValue.string)) }
+    body["route"] = route.map(JSONValue.string)
+    body["fallbacks"] = fallbacks.map { .array($0.map { $0.value }) }
     body["system"] = system
     body["cache_control"] = cacheControl
     body["thinking"] = thinking
@@ -61,6 +111,9 @@ public struct MessagesUsage: Sendable, Equatable {
   public let outputTokens: Int
   public let cacheCreationInputTokens: Int
   public let cacheReadInputTokens: Int
+  /// Native and Exa may both report this count. Read aipay.usage.web_search for the billed count.
+  public var webSearchRequests: Int? { raw["server_tool_use"]?["web_search_requests"]?.intValue }
+  public var toolCallsExecuted: Int? { raw["server_tool_use"]?["tool_calls_executed"]?.intValue }
   public let raw: JSONValue
 
   fileprivate init?(_ value: JSONValue?) {
@@ -148,6 +201,7 @@ public struct MessagesEvent: Sendable {
 public struct MessagesStream: AsyncSequence, Sendable {
   public typealias Element = MessagesEvent
   public let requestKeys: RequestKeys
+  fileprivate let candidates: Set<String>
   fileprivate let body: AsyncThrowingStream<Data, any Error>?
   fileprivate let replay: MessagesResponse?
 
@@ -155,6 +209,8 @@ public struct MessagesStream: AsyncSequence, Sendable {
 
   public struct Iterator: AsyncIteratorProtocol {
     private let keys: RequestKeys
+    private let candidates: Set<String>
+    private var selected: String?
     private var body: AsyncThrowingStream<Data, any Error>.AsyncIterator?
     private var replay: MessagesResponse?
     private var parser = SSEDataFrameParser()
@@ -167,6 +223,7 @@ public struct MessagesStream: AsyncSequence, Sendable {
 
     fileprivate init(_ source: MessagesStream) {
       keys = source.requestKeys
+      candidates = source.candidates
       body = source.body?.makeAsyncIterator()
       replay = source.replay
     }
@@ -209,8 +266,11 @@ public struct MessagesStream: AsyncSequence, Sendable {
       let event = MessagesEvent(type: kind, raw: json, replay: nil)
       switch kind {
       case .messageStart:
-        guard !started, json["message"]?["type"] == "message", event.usage != nil
+        guard !started, json["message"]?["type"] == "message", event.usage != nil,
+          let name = json["message"]?["model"]?.stringValue ?? (candidates.count == 1 ? candidates.first : nil),
+          candidates.contains(name)
         else { throw InvalidMessagesResponse() }
+        selected = name
         started = true
       case .messageStop:
         guard priced else { throw InvalidMessagesResponse() }
@@ -218,6 +278,7 @@ public struct MessagesStream: AsyncSequence, Sendable {
         finished = true
       case .messageDelta:
         guard started, !active, !priced, event.aipay != nil, event.usage != nil,
+          (event.aipay?.model ?? selected) == selected,
           event.delta?["stop_reason"]?.stringValue != nil else { throw InvalidMessagesResponse() }
         priced = true
       case .contentBlockStart, .contentBlockDelta, .contentBlockStop:
@@ -261,15 +322,16 @@ extension AIPayClient {
 
     private func send(_ params: MessagesParams, stream: Bool) async throws -> MessagesStream {
       let reply = try await core.sendGeneration(
-        .messages, body: params.body(stream: stream), model: inferenceModel(params.model, tee: params.tee), stream: stream,
+        .messages, body: params.body(stream: stream), model: params.model,
+        candidates: params.candidates, stream: stream,
         idempotencyKey: params.idempotencyKey, replayKey: params.replayKey,
         limits: SentOutputLimits(maxTokens: params.maxTokens, maxCompletionTokens: nil)
       ) { try MessagesResponse($0, keys: $1) }
       switch reply {
       case .events(let body, let keys):
-        return MessagesStream(requestKeys: keys, body: body, replay: nil)
+        return MessagesStream(requestKeys: keys, candidates: params.candidates, body: body, replay: nil)
       case .document(let value):
-        return MessagesStream(requestKeys: value.requestKeys, body: nil, replay: value)
+        return MessagesStream(requestKeys: value.requestKeys, candidates: params.candidates, body: nil, replay: value)
       }
     }
   }

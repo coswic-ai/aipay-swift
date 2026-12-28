@@ -72,6 +72,26 @@ private func events(_ frames: [String]) -> MockTransport {
 }
 
 final class ResponsesTests: XCTestCase {
+  func testOrderedResponsesArePinnedToTheFirstFrame() async throws {
+    let http = events([created, future, delta, complete, "[DONE]"])
+    var p = ResponsesParams(models: ["first", "vendor/model"], input: "hi")
+    p.route = "fallback"
+    let stream = try await makeClient(http).responses.stream(p)
+    var answer: ResponsesEvent?
+    for try await value in stream { answer = value }
+    XCTAssertEqual(answer?.response?.model, "vendor/model")
+    let body = try XCTUnwrap(http.requests.first?.body.flatMap(JSONValue.parse))
+    XCTAssertNil(body["model"])
+    XCTAssertEqual(body["models"], ["first", "vendor/model"])
+    XCTAssertEqual(body["route"], "fallback")
+    let bad = complete.replacingOccurrences(of: "vendor/model", with: "first")
+    let invalid = try await makeClient(events([created, future, delta, bad, "[DONE]"])).responses.stream(p)
+    do {
+      for try await _ in invalid {}
+      XCTFail("changed model")
+    } catch is StreamTruncatedError {}
+  }
+
   func testTeeKeepsRetentionAndOnlyAcceptsVariantReceipt() async throws {
     let variant = "vendor/model:tee"
     var request = params()

@@ -38,6 +38,10 @@ public struct ModelCapabilities: Sendable, Equatable {
   public var messagesToolChoiceModes: [String]? { raw["messages_api"]?["tool_choice_modes"]?.stringArray }
   public var responsesToolChoiceModes: [String]? { raw["responses_api"]?["tool_choice_modes"]?.stringArray }
   public var supportsResponses: Bool { raw["responses_api"]?["endpoint"] == "/v1/responses" }
+  /// nil when search is unavailable on the Messages endpoint.
+  public var messagesWebSearchTypes: [String]? { raw["messages_api"]?["web_search"]?["types"]?.stringArray }
+  public var messagesWebSearchMaxUses: Int? { raw["messages_api"]?["web_search"]?["max_uses_limit"]?.intValue }
+  public var messagesWebSearchDefaultUses: Int? { raw["messages_api"]?["web_search"]?["default_max_uses"]?.intValue }
   public var webSearchMaxUses: Int? { raw["web_search"]?["max_uses_limit"]?.intValue }
   public var webSearchPriceUSD: String? { raw["web_search"]?["per_search_retail_usd"]?.stringValue }
   public var webSearchEngines: [String] {

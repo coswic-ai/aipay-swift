@@ -4,7 +4,12 @@ import Foundation
 /// Pass the conversation again on each turn. The service accepts only store=false,
 /// background=false and no previous response identifier.
 public struct ResponsesParams: Sendable {
-  public var model: String
+  /// An explicit primary takes precedence over the ordered list.
+  private var primary: String?
+  public var model: String {
+    get { primary ?? models?.arrayValue?.first?.stringValue ?? "" }
+    set { primary = newValue }
+  }
   public var input: JSONValue
   public var instructions: String?
   public var maxOutputTokens: Int?
@@ -57,16 +62,29 @@ public struct ResponsesParams: Sendable {
   public var idempotencyKey: String?
   public var replayKey: String?
 
-  public init(model: String, input: JSONValue, maxOutputTokens: Int? = nil) {
-    self.model = model
+  /// Uses the first name as primary without adding a separate model field.
+  public init(models: [String], input: JSONValue, maxOutputTokens: Int? = nil) {
+    self.models = .array(models.map(JSONValue.string))
     self.input = input
     self.maxOutputTokens = maxOutputTokens
   }
 
+  public init(model: String, input: JSONValue, maxOutputTokens: Int? = nil) {
+    self.primary = model
+    self.input = input
+    self.maxOutputTokens = maxOutputTokens
+  }
+
+  fileprivate var candidates: Set<String> {
+    let names = models?.arrayValue?.compactMap { $0.stringValue } ?? []
+    return inferenceCandidates(primary, choices: names, tee: tee)
+  }
+
   func body(stream: Bool) throws -> Data {
     var body: [String: JSONValue] = [
-      "model": .string(model), "input": input, "stream": .bool(stream),
+      "input": input, "stream": .bool(stream),
     ]
+    body["model"] = primary.map(JSONValue.string)
     body["instructions"] = instructions.map(JSONValue.string)
     body["max_output_tokens"] = maxOutputTokens.map { .number(Double($0)) }
     body["store"] = store.map(JSONValue.bool)
@@ -194,7 +212,7 @@ public struct ResponsesEvent: Sendable {
 public struct ResponsesStream: AsyncSequence, Sendable {
   public typealias Element = ResponsesEvent
   public let requestKeys: RequestKeys
-  fileprivate let model: String
+  fileprivate let candidates: Set<String>
   fileprivate let body: AsyncThrowingStream<Data, any Error>?
   fileprivate let replay: ResponsesResponse?
 
@@ -202,7 +220,8 @@ public struct ResponsesStream: AsyncSequence, Sendable {
 
   public struct Iterator: AsyncIteratorProtocol {
     private let keys: RequestKeys
-    private let model: String
+    private let candidates: Set<String>
+    private var model: String?
     private var body: AsyncThrowingStream<Data, any Error>.AsyncIterator?
     private var replay: ResponsesResponse?
     private var parser = SSEDataFrameParser()
@@ -214,7 +233,7 @@ public struct ResponsesStream: AsyncSequence, Sendable {
 
     fileprivate init(_ source: ResponsesStream) {
       keys = source.requestKeys
-      model = source.model
+      candidates = source.candidates
       body = source.body?.makeAsyncIterator()
       replay = source.replay
     }
@@ -264,18 +283,19 @@ public struct ResponsesStream: AsyncSequence, Sendable {
       let reply = json["response"]
       if name == "response.created" {
         guard index == 0, let value = reply?["id"]?.stringValue, value.hasPrefix("resp_"),
-          reply?["object"] == "response", reply?["model"]?.stringValue == model
+          reply?["object"] == "response", let name = reply?["model"]?.stringValue, candidates.contains(name)
         else { throw InvalidResponsesReply() }
         id = value
+        model = name
       } else {
-        guard let id else { throw InvalidResponsesReply() }
+        guard let id, let model else { throw InvalidResponsesReply() }
         if name == "response.in_progress" {
           guard reply?["id"]?.stringValue == id, reply?["model"]?.stringValue == model
           else { throw InvalidResponsesReply() }
         } else if name == "response.completed" || name == "response.incomplete" {
           guard let reply else { throw InvalidResponsesReply() }
           let value = try ResponsesResponse(reply, keys: keys)
-          guard value.model == model, value.id == id, let status = value.status,
+          guard value.model == model, (value.aipay.model ?? model) == model, value.id == id, let status = value.status,
             name == "response." + status else { throw InvalidResponsesReply() }
           terminal = ResponsesEvent(type: name, raw: json, response: value)
           return nil
@@ -308,15 +328,16 @@ extension AIPayClient {
 
     private func send(_ params: ResponsesParams, stream: Bool) async throws -> ResponsesStream {
       let reply = try await core.sendGeneration(
-        .responses, body: params.body(stream: stream), model: inferenceModel(params.model, tee: params.tee), stream: stream,
+        .responses, body: params.body(stream: stream), model: params.model,
+        candidates: params.candidates, stream: stream,
         idempotencyKey: params.idempotencyKey, replayKey: params.replayKey,
         limits: SentOutputLimits(maxTokens: nil, maxCompletionTokens: nil, maxOutputTokens: params.maxOutputTokens)
       ) { try ResponsesResponse($0, keys: $1) }
       switch reply {
       case .events(let body, let keys):
-        return ResponsesStream(requestKeys: keys, model: inferenceModel(params.model, tee: params.tee), body: body, replay: nil)
+        return ResponsesStream(requestKeys: keys, candidates: params.candidates, body: body, replay: nil)
       case .document(let value):
-        return ResponsesStream(requestKeys: value.requestKeys, model: inferenceModel(params.model, tee: params.tee), body: nil, replay: value)
+        return ResponsesStream(requestKeys: value.requestKeys, candidates: params.candidates, body: nil, replay: value)
       }
     }
   }

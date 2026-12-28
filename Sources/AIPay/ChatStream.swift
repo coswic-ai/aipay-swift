@@ -22,12 +22,12 @@ public struct ChatStream: AsyncSequence, Sendable {
   private let source: Source
 
   private enum Source: Sendable {
-    case events(AsyncThrowingStream<Data, any Error>)
+    case events(AsyncThrowingStream<Data, any Error>, Set<String>?)
     case replay(ChatCompletion)
   }
 
-  init(body: AsyncThrowingStream<Data, any Error>, requestKeys: RequestKeys) {
-    self.source = .events(body)
+  init(body: AsyncThrowingStream<Data, any Error>, requestKeys: RequestKeys, candidates: Set<String>? = nil) {
+    self.source = .events(body, candidates)
     self.requestKeys = requestKeys
   }
 
@@ -40,7 +40,7 @@ public struct ChatStream: AsyncSequence, Sendable {
 
   public func makeAsyncIterator() -> Iterator {
     switch source {
-    case .events(let body): return Iterator(body: body.makeAsyncIterator(), replay: nil, keys: requestKeys)
+    case .events(let body, let names): return Iterator(body: body.makeAsyncIterator(), replay: nil, keys: requestKeys, candidates: names)
     case .replay(let completion): return Iterator(body: nil, replay: completion, keys: requestKeys)
     }
   }
@@ -49,13 +49,16 @@ public struct ChatStream: AsyncSequence, Sendable {
     private var body: AsyncThrowingStream<Data, any Error>.AsyncIterator?
     private var replay: ChatCompletion?
     private let keys: RequestKeys
+    private let candidates: Set<String>?
+    private var selected: String?
     private var parser = SSEDataFrameParser()
     private var frames: [String] = []
     private var events: [ChatStreamEvent] = []
     private var sawReceipt = false
     private var finished = false
 
-    init(body: AsyncThrowingStream<Data, any Error>.AsyncIterator?, replay: ChatCompletion?, keys: RequestKeys) {
+    init(body: AsyncThrowingStream<Data, any Error>.AsyncIterator?, replay: ChatCompletion?, keys: RequestKeys, candidates: Set<String>? = nil) {
+      self.candidates = candidates
       self.body = body
       self.replay = replay
       self.keys = keys
@@ -143,6 +146,16 @@ public struct ChatStream: AsyncSequence, Sendable {
         finished = true
         frames.removeAll()
         throw errorFromEnvelope(status: 200, body: json, requestKeys: keys)
+      }
+      if let candidates {
+        guard let name = json["model"]?.stringValue, candidates.contains(name),
+          (selected ?? name) == name, (json["aipay"]?["model"]?.stringValue ?? name) == name
+        else {
+          finished = true
+          frames.removeAll()
+          throw StreamTruncatedError("Inconsistent model in the routed Chat stream", requestKeys: keys)
+        }
+        selected = name
       }
       if let usage = json["usage"], usage.objectValue != nil, let aipay = json["aipay"], aipay.objectValue != nil {
         // The receipt frame: settlement is committed, the outcome is known.

@@ -129,7 +129,7 @@ public final class AIPayClient: Sendable {
     public func stream(_ params: ChatParams) async throws -> ChatStream {
       switch try await core.sendChat(params, stream: true) {
       case .completion(let completion, let keys): return ChatStream(replay: completion, requestKeys: keys)
-      case .events(let body, let keys): return ChatStream(body: body, requestKeys: keys)
+      case .events(let body, let keys): return ChatStream(body: body, requestKeys: keys, candidates: params.candidates)
       }
     }
   }
@@ -259,7 +259,12 @@ final class ClientCore: Sendable {
             phase: .response, status: response.status, underlying: InvalidJSONBody(), requestKeys: keys)
         }
         do {
-          return .completion(try ChatCompletion(json: json), keys)
+          let reply = try ChatCompletion(json: json)
+          if let candidates = params.candidates {
+            guard candidates.contains(reply.model), (reply.aipay.model ?? reply.model) == reply.model
+            else { throw InvalidJSONBody() }
+          }
+          return .completion(reply, keys)
         } catch {
           throw AIPayTransportError(phase: .response, status: response.status, underlying: error, requestKeys: keys)
         }
@@ -297,7 +302,7 @@ final class ClientCore: Sendable {
         continue
       }
       if let budget = error as? BudgetExceededError, budget.reason != "full_input_reserve",
-        options.shrinkOnBudgetExceeded, !shrunk,
+        params.candidates == nil, options.shrinkOnBudgetExceeded, !shrunk,
         let affordable = await affordableOutput(budget, model: inferenceModel(params.model, tee: params.provider?.tee == true, chat: true))
       {
         var current = requestParams.maxTokens ?? requestParams.maxCompletionTokens

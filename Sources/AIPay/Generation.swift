@@ -27,7 +27,7 @@ private struct InvalidGenerationReply: Error {}
 extension ClientCore {
   /// One HTTP request. Never change the payload or retry after an ambiguous outcome.
   func sendGeneration<Value: Sendable>(
-    _ endpoint: GenerationEndpoint, body: Data, model: String, stream: Bool,
+    _ endpoint: GenerationEndpoint, body: Data, model: String, candidates: Set<String>? = nil, stream: Bool,
     idempotencyKey: String?, replayKey: String?, limits: SentOutputLimits,
     decode: @Sendable (JSONValue, RequestKeys) throws -> Value
   ) async throws -> GenerationReply<Value> {
@@ -71,7 +71,9 @@ extension ClientCore {
     do {
       let data = try await response.collectBody(limit: 16 * 1024 * 1024)
       guard let json = JSONValue.parse(data) else { throw InvalidGenerationReply() }
-      guard json["model"]?.stringValue == model,
+      guard let actual = json["model"]?.stringValue,
+        candidates?.contains(actual) ?? (actual == model),
+        (json["aipay"]?["model"]?.stringValue ?? actual) == actual,
         !stream || json["aipay"]?["replayed"] == true else { throw InvalidGenerationReply() }
       return .document(try decode(json, keys))
     } catch {

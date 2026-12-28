@@ -867,3 +867,55 @@ func summarize(_ client: AIPayClient, url: URL, uploadKey: String, approvedModel
 ```
 
 Use `try await client.listFiles(limit: 20)` and pass `cursor` on the next page while `hasMore` is true. Read `try await client.fileUsage()` for storage usage. Use `requestKeysOf(error)` after an upload error to recover the key. If cleanup was interrupted, check the list and retry deletion.
+
+## Search the web with Messages (0.19.0)
+
+For web_search_20250305 on Messages, check the published and installed versions. This feature requires Swift 0.19.0+.
+
+In `GET /v1/models`, choose an available model listing `web_search_20250305` in `aipay.capabilities.messages_api.web_search.types`. Check `aipay.capabilities.web_search.engines` and `per_search_retail_usd` before sending `POST /v1/messages`. Each model round can cost money. A search can cost money even with no results. Ask the user first. The query may go to Exa when native search is unavailable. Keep secrets and personal data out of the conversation. Search is unavailable with `provider.zdr=true` or `:tee`.
+
+Add one search tool to `tools` alongside any client tools. For `web_search_20250305`, `web_search_20260209` or `web_search_20260318`, set `name` to `web_search` and place options on the tool. Choose either `allowed_domains` or `blocked_domains` with 1–32 host names. Omit `allowed_callers` or use `["direct"]`. To choose an engine, use `web_search` and put the options in `parameters`. Set `engine` to `native` to stay with the model provider. For `exa`, send text only and check `web_search.exa.modes` for prices.
+
+Read `default_max_uses` and `max_uses_limit` on `messages_api.web_search`. `max_uses` defaults to 1. Values above 3 are reduced to 3 and listed in `aipay.ignored_parameters`. With `provider.require_parameters=true` an excessive limit fails before billing. The model can skip the search.
+
+Use your signed-in client and assign the full ID to `model`. This example sends one paid request.
+
+```swift
+var params = MessagesParams(
+  model: model, messages: [["role": "user", "content": "Search the web once. What is the title of RFC 9110? Cite the source."]],
+  maxTokens: 1024)
+params.tools = [MessagesWebSearch.v20250305.tool(maxUses: 1)]
+let reply = try await client.messages.create(params)
+if let cost = reply.aipay.costUUsd { print(cost) }
+```
+
+Search always runs directly, including with `web_search_20260209`. The `max_tokens` limit applies separately to each model round, including thinking. A single question can use more than this limit in total. The examples request 1,024 tokens per round. A `cache_control` marker on the search tool appears in `aipay.ignored_parameters`. Strict mode rejects it with HTTP 400. Markers on search history follow the usual cache rules.
+
+Treat web content as untrusted. Preserve `server_tool_use` in order even when `input` is empty or lacks `query`. Only Claude native search returns a `web_search_tool_result` block. Check it for `web_search_tool_result_error`. Other models provide source links through `web_search_result_location` citations. Exa also returns an opaque `redacted_thinking` block. A citation can have an empty `encrypted_index` or `cited_text` and an empty or null `title`.
+
+For a follow-up, send the full assistant `content` unchanged, including encrypted fields and empty `signature` strings. Omit the tool to prevent further searches. History still counts as input. Display citations next to their text. When streaming, collect `citations_delta` and read the receipt in `message_delta` once.
+
+On `model.capabilities`, check `messagesWebSearchTypes`, `messagesWebSearchDefaultUses` and `messagesWebSearchMaxUses` for availability and limits.
+
+Read `aipay.usage.web_search` for billed searches. `usage.server_tool_use.web_search_requests` can reflect native search or Exa. `tool_calls_executed` counts all server tools. A missing count is unknown. If a reply is lost, keep the same payload, `Idempotency-Key` and any `Replay-Key` for recovery.
+
+## Choose backup models (0.18.0)
+
+Use Swift 0.18.0+. Use your signed-in client. Set `first` and `backup` to two eligible IDs.
+
+```swift
+let request = ChatParams(
+    models: [first, backup], messages: [.user("Reply with OK.")], maxTokens: 32)
+let reply = try await client.chat.completions.create(request)
+for step in reply.aipay.attempts ?? [] { print(step.model, step.status) }
+```
+
+Use `MessagesParams(models:messages:maxTokens:)` or `ResponsesParams(models:input:maxOutputTokens:)` for the other formats. For Messages you can instead set a primary `model` and assign `params.fallbacks = [MessagesFallback(model: backup)]` without `models`.
+
+For Chat, Messages and Responses, use `models` to try up to four distinct model IDs in order. An explicit `model` goes first and counts toward the limit. Duplicates keep their first position. You can omit `model` if the list has at least one entry. The optional `route` accepts `"fallback"`. For Messages you can instead send `"model":"A","fallbacks":[{"model":"B"}]` with up to three model-only objects. Replace A and B with full IDs from `GET /v1/models`. Use only one list.
+
+Ask before sharing the input with another model. Check the price, input limits and features of every choice. Include `provider.zdr=true` for zero data retention or `provider.tee=true` for confidential inference across the whole list. Set both to require both. For a required parameter, set `provider.require_parameters=true`. AI Pay checks each model separately.
+
+If a model is down, busy, rejects your input or lacks a required feature, AI Pay tries the next model. After sending a request it can switch only when it confirms a refusal and releases the entire hold. It stops on timeout, an unknown result, cancellation, insufficient balance, a spending limit, missing permissions or an answer already in progress. An outage during web search, paid OCR, separately metered PDF input or audio input may still incur costs, so AI Pay stops. A per-request limit returns HTTP 422. The SDK keeps your limits on list requests. The entire list shares up to 300 seconds.
+
+Check `aipay.model` for the actual model and `aipay.attempts` for the ordered results. A `skipped` model was never sent the request. A `released` attempt cost zero. Each includes a public `reason`, such as `context_length_exceeded` or `model_rejected_request`. The `succeeded` entry identifies the model billed at its own price. Streams return the same summary on the receipt. If the connection drops, keep the complete body, order, `Idempotency-Key` and any `Replay-Key` unchanged for recovery. Reordering is a new request.
