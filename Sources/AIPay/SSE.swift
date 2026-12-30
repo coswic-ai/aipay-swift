@@ -11,14 +11,35 @@ struct SSEDataFrameParser {
   /// sends the blank line must not buffer without bound.
   static let maxEventBytes = 8 * 1024 * 1024
 
+  static let chatImageBytes = 40 * 1024 * 1024
+  private let limit: Int
+
+  init(allowImages: Bool = false) {
+    limit = allowImages ? Self.chatImageBytes : Self.maxEventBytes
+  }
+
   struct EventTooLarge: Error, CustomStringConvertible {
-    var description: String { "SSE event exceeded \(SSEDataFrameParser.maxEventBytes) bytes" }
+    let limit: Int
+    var description: String { "SSE event exceeded \(limit) bytes" }
   }
 
   private var line: [UInt8] = []
   private var dataLines: [String] = []
   private var eventBytes = 0
   private var afterCR = false
+  private var extended = false
+
+  var atEventBoundary: Bool { line.isEmpty && dataLines.isEmpty }
+
+  /// Only data containing a possible JSON object can carry pictures. Check the
+  /// prefix once at the normal cap, even if the server never terminates the line.
+  private func mayContainImages() -> Bool {
+    for data in dataLines {
+      if let first = data.utf8.first(where: { $0 != 32 && $0 != 9 }) { return first == 0x7B }
+    }
+    guard line.starts(with: "data:".utf8) else { return false }
+    return line.dropFirst(5).first(where: { $0 != 32 && $0 != 9 }) == 0x7B
+  }
 
   /// Feeds the next chunk of bytes; returns the payloads of the events it completed, in order.
   mutating func feed(_ chunk: Data) throws -> [String] {
@@ -32,17 +53,22 @@ struct SSEDataFrameParser {
         afterCR = byte == 0x0D
         if let frame = endLine() { frames.append(frame) }
       } else {
+        if eventBytes + line.count >= limit { throw EventTooLarge(limit: limit) }
+        if !extended && eventBytes + line.count >= Self.maxEventBytes {
+          guard mayContainImages() else { throw EventTooLarge(limit: Self.maxEventBytes) }
+          extended = true
+        }
         line.append(byte)
-        if eventBytes + line.count > Self.maxEventBytes { throw EventTooLarge() }
       }
     }
     return frames
   }
 
   private mutating func endLine() -> String? {
-    defer { line.removeAll(keepingCapacity: true) }
+    defer { line.removeAll(keepingCapacity: line.capacity <= 256 * 1024) }
     if line.isEmpty {
       // A blank line dispatches the event (nothing when it had no data lines).
+      extended = false
       guard !dataLines.isEmpty else { return nil }
       let frame = dataLines.joined(separator: "\n")
       dataLines.removeAll()

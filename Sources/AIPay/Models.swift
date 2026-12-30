@@ -96,8 +96,9 @@ public struct ModelCapabilities: Sendable, Equatable {
 
 /// One row of `GET /v1/models`.
 ///
-/// Select the operation first (an absent `operation` is chat), then current availability and the
-/// capabilities you need. A field the server did not send is nil; `raw` keeps the whole row, including
+/// A chat model may also expose the Images API. For that endpoint require `imageGeneration`
+/// and use `imagePricing?.availability` when a separate price table exists. For chat, check
+/// `availability` and `chatImageOutput` on the model. Absent fields are nil. `raw` keeps the whole row, including
 /// the media blocks (`native_pdf_input`, `audio_input`, `image_input`, `embedding`, `image_generation`).
 public struct ModelInfo: Sendable, Equatable, Identifiable {
   /// The table applies to the whole request only when total prompt tokens exceed its threshold.
@@ -195,6 +196,13 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
       smallMaxSidePixels: side, smallImageTokens: small, tileSidePixels: tile,
       tokensPerTile: large, initialMultiplier: multiplier)
   }
+
+  /// Decimal USD rates when sound has its own input meter.
+  public var audioInputPricing: AudioInputPricing? {
+    AudioInputPricing(json: raw["aipay"]?["audio_input_pricing"])
+  }
+  /// Upper bound for the entire prompt on video requests, including the text.
+  public var videoMaxPromptTokens: Int? { raw["aipay"]?["video_input"]?["max_prompt_tokens"]?.intValue }
 
   private var embedding: JSONValue? { raw["aipay"]?["embedding"] }
   public var embeddingDimensions: Int? { embedding?["dimensions"]?.intValue }

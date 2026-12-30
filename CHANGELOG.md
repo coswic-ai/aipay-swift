@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.27.0
+
+- Check `defaultLanguage` before transcribing audio. On models that default to English, specify the language for other recordings.
+- Transcription results can include `inputTokens`, `outputTokens` and `totalTokens`. All three counts are optional. If any count is missing or the totals disagree, the transcript and duration remain available without the breakdown.
+- The image editing guide shows how to round up each reference image separately when estimating megapixel charges.
+- Use `timestampGranularities` for word or character timings, request SSE playback or supply dialogue turns on compatible speech models. Read `instructionMeter` before sending directions.
+- When you request timestamps, the default is MP3 where supported and PCM on PCM-only routes. Complete audio can have empty timing lists. Keep the original request key to check the charge after an interruption.
+- Use `keyterms`, `diarize` and `timestampGranularities` on compatible transcription models. Check `audioTranscription` for supported options.
+- Read `imagePricing.lowerPriceApplied` for images where the provider billed less than the published price.
+- Check `batchResolution` for the default size when generating or editing several images.
+
+## 0.26.0
+
+This version was never released separately. Its changes are included in 0.27.0.
+
+- Play speech with `client.audio.speech.stream`. Receive ordered audio blocks, the PCM rate and a final receipt. Receipt-only replays deliver no audio. Existing `create` still returns the complete file.
+- Breaking for exhaustive switches. Handle the new `ChatStreamEvent.images` case.
+- Request images in Chat with `modalities` and `imageConfig`. Read `message.images` and streamed image events and reuse assistant images on subsequent turns.
+- Discover image replies and the separate Images price table on the same model via `chatImageOutput` and `imagePricing`.
+
+## 0.25.0
+
+No separate release. Included in 0.26.0.
+
+- Read `tierPrices` for the retail price per output and any edit fee. Check `defaultQuality`, `defaultEditQuality` and limits before choosing a resolution.
+- For image-only edits (`promptInput` is `omitted`), pass `inputReferences` without a prompt.
+
+## 0.24.0
+
+No separate release. Included in 0.26.0.
+
+- Read `audioInputPricing` on the model and receipt for separate sound and cached sound prices. Check `audioInputItemized` before showing a breakdown.
+- For a video request, `videoMaxPromptTokens` limits all inputs together when present.
+
 ## 0.23.0
 
 - Use `size` for pixel dimensions on models that list `pixel_size`. Request a supported `quality` and choose JPEG or WebP to use compression where offered.

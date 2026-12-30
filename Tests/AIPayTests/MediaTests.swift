@@ -202,6 +202,63 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(last.json?["stream_options"], ["include_usage": true])
   }
 
+  func testTranscriptionOptionsAndSpeakers() async throws {
+    let model = try XCTUnwrap(ModelInfo(json: ["id":"m","aipay":["audio_transcription":[
+      "timestamp_granularities":["word","segment"],"maximum_keyterms":100,"default_language":"en","diarize":true,"prompt_allowed":true,
+      "maximum_keyterm_characters":100,"maximum_audio_seconds":60,"maximum_audio_bytes":1000,
+      "response_formats":["json","verbose_json"],"audio_formats":["wav"]
+    ]]]))
+    let capabilities = try XCTUnwrap(model.audioTranscription)
+    XCTAssertEqual(capabilities.timestampGranularities, ["word", "segment"])
+    XCTAssertEqual(capabilities.promptAllowed, true)
+    XCTAssertEqual(capabilities.defaultLanguage, "en")
+    let restricted = try XCTUnwrap(ModelInfo(json: ["id":"m","aipay":["audio_transcription":["prompt_allowed":false]]]))
+    XCTAssertEqual(restricted.audioTranscription?.promptAllowed, false)
+    XCTAssertEqual(capabilities.maximumKeyterms, 100)
+    XCTAssertEqual(capabilities.maximumKeytermCharacters, 100)
+    XCTAssertTrue(capabilities.diarize)
+    let transport = MockTransport([{
+      jsonResponse(200, #"{"model":"m","aipay":\#(receiptJSON),"text":"Hi","usage":{"type":"duration","seconds":1},"words":[{"word":"Hi","speaker":0,"speaker_label":"speaker_0"}],"confidence":0.91,"language_confidence":0.98,"entities":[{"type":"greeting","text":"Hi","start_char":0,"end_char":2}],"segments":[]}"#)
+    }])
+    let call = try await makeClient(transport).audio.transcriptions.create(
+      model: "m", inputAudio: .init(data: "AQI=", format: "wav"), responseFormat: "verbose_json",
+      keyterms: ["AI Pay", "術語"], diarize: true, timestampGranularities: ["word","segment"])
+    XCTAssertEqual(call.words?.first?["speaker_label"]?.stringValue, "speaker_0")
+    XCTAssertEqual(call.confidence, 0.91)
+    XCTAssertEqual(call.languageConfidence, 0.98)
+    XCTAssertEqual(call.entities?.first?["end_char"]?.intValue, 2)
+    XCTAssertEqual(call.segments, [])
+    XCTAssertEqual(transport.requests.first?.json, ["model":"m","input_audio":["data":"AQI=","format":"wav"],
+      "response_format":"verbose_json","keyterms":["AI Pay","術語"],"timestamp_granularities":["word","segment"],"diarize":true])
+  }
+
+  func testOptionalTranscriptionTokenCounts() async throws {
+    let cases: [(String, [Int]?)] = [
+      (#""input_tokens":650,"output_tokens":0,"total_tokens":650"#, [650, 0, 650]),
+      (#""input_tokens":89,"output_tokens":10,"total_tokens":99"#, [89, 10, 99]),
+      (#""input_tokens":89,"output_tokens":10"#, nil),
+      (#""input_tokens":89,"output_tokens":10,"total_tokens":100"#, nil),
+      (#""input_tokens":-1,"output_tokens":10,"total_tokens":9"#, nil),
+      (#""input_tokens":true,"output_tokens":10,"total_tokens":11"#, nil),
+      (#""input_tokens":"89","output_tokens":10,"total_tokens":99"#, nil),
+      (#""input_tokens":1.5,"output_tokens":1.5,"total_tokens":3"#, nil),
+      (#""input_tokens":9007199254740992,"output_tokens":0,"total_tokens":9007199254740992"#, nil),
+    ]
+    for (counts, expected) in cases {
+      let transport = MockTransport([
+        { jsonResponse(200, #"{"model":"m","aipay":\#(receiptJSON),"text":"Hi","usage":{"type":"duration","seconds":1.125,\#(counts)}}"#) },
+      ])
+      let api = makeClient(transport).audio.transcriptions
+      let result = try await api.create(model: "m", inputAudio: TranscriptionAudio(bytes: Data([1, 2]), format: "wav"))
+      XCTAssertEqual(result.text, "Hi")
+      XCTAssertEqual(result.seconds, 1.125)
+      XCTAssertEqual(result.inputTokens, expected?[0])
+      XCTAssertEqual(result.outputTokens, expected?[1])
+      XCTAssertEqual(result.totalTokens, expected?[2])
+      XCTAssertEqual(transport.requests.count, 1)
+    }
+  }
+
   func testTranscriptionAndReceiptOnlyReplay() async throws {
     let replay = receiptJSON.replacingOccurrences(of: "false", with: "true")
     let transport = MockTransport([
@@ -251,6 +308,9 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(billed.basis, "invoice")
     XCTAssertEqual(billed.unallocatedPromptTokens, 613)
     XCTAssertEqual(billed.qualitySelectedByAIPay, false)
+    XCTAssertNil(billed.lowerPriceApplied)
+    let lower = ImagePricing(raw: .object(["basis": .string("measured"), "lower_price_applied": .bool(true)]))
+    XCTAssertEqual(lower.lowerPriceApplied, true)
     XCTAssertEqual(billed.size, "1024x1024")
     let options = #"{"billing":"tokens","qualities":["low","medium","high"],"quality_fallback":["high","medium","low"],"output_compression":true,"pixel_size":{"multiple":16,"automatic_size_maximum_images_by_format":{"webp":3}}}"#
     let menu = ImageGenerationInfo(raw: try JSONDecoder().decode(JSONValue.self, from: Data(options.utf8)))
@@ -264,6 +324,43 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(fixed.outputTokensPerImage(at: "2K"), 1120)
     XCTAssertNil(fixed.outputTokensPerImage(at: "4K"))
     XCTAssertNil(fixed.pixelSize)
+  }
+
+  func testMegapixelMenuIncludesTheSeparateInputPriceAndSizeLimit() throws {
+    let menu = ImageGenerationInfo(raw: try JSONDecoder().decode(JSONValue.self, from: Data(#"{"billing":"megapixel","usd_per_output_megapixel":"0.06","usd_per_input_megapixel":"0.06","inline_references_only":true,"maximum_reference_pixels":1000000,"default_pixel_size":"1024x1024","pixel_size":{"minimum_side":64,"maximum_pixels":4000000}}"#.utf8)))
+    XCTAssertEqual(menu.billing, "megapixel")
+    XCTAssertEqual(menu.usdPerOutputMegapixel, "0.06")
+    XCTAssertEqual(menu.usdPerInputMegapixel, "0.06")
+    XCTAssertEqual(menu.inlineReferencesOnly, true)
+    XCTAssertEqual(menu.maximumReferencePixels, 1_000_000)
+    XCTAssertEqual(menu.defaultPixelSize, "1024x1024")
+    XCTAssertEqual(menu.pixelSize?.minimumSide, 64)
+    XCTAssertEqual(menu.pixelSize?.maximumPixels, 4_000_000)
+  }
+
+  func testReferenceOnlyEditOmitsPromptAndReadsTierPrice() async throws {
+    let menu = ImageGenerationInfo(raw: try JSONDecoder().decode(JSONValue.self, from: Data(#"{"billing":"per_image","prompt_input":"omitted","minimum_reference_images":1,"maximum_images_with_references":1,"tier_prices":[{"resolution":null,"quality":null,"usd_per_image":"0.035","reference":{"unit":"request","usd":"0.005"}}]}"#.utf8)))
+    XCTAssertEqual(menu.promptInput, "omitted")
+    XCTAssertEqual(menu.minimumReferenceImages, 1)
+    let row = try XCTUnwrap(menu.tierPrices.first)
+    XCTAssertNil(row.resolution)
+    XCTAssertEqual(row.usdPerImage, "0.035")
+    XCTAssertEqual(row.referenceUnit, "request")
+    XCTAssertEqual(row.referenceUSD, "0.005")
+    let transport = MockTransport([{
+      jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"AQI=","media_type":"image/png"}],"aipay":\#(receiptJSON)}"#)
+    }])
+    let api = makeClient(transport).images
+    do {
+      _ = try await api.generate(model: "i")
+      XCTFail("Missing input should be rejected locally")
+    } catch MediaError.invalidInput {}
+    let ref = ImageReference(url: "https://cdn.example.org/photo.jpg")
+    _ = try await api.generate(model: "i", inputReferences: [ref])
+    XCTAssertEqual(transport.requests.count, 1)
+    let sent = try XCTUnwrap(transport.requests.first)
+    let expected = #"{"model":"i","input_references":[{"type":"image_url","image_url":{"url":"https://cdn.example.org/photo.jpg"}}]}"#
+    XCTAssertEqual(sent.json, try JSONDecoder().decode(JSONValue.self, from: Data(expected.utf8)))
   }
 
   func testEditImageEncodesAllParametersAndReadsDeliveryLimits() async throws {
@@ -287,10 +384,13 @@ final class MediaTests: XCTestCase {
     let expected = #"{"model":"i","prompt":"sky","n":1,"provider":{"zdr":true,"require_parameters":false},"aspect_ratio":"1:1","output_format":"png","input_references":[{"type":"image_url","image_url":{"url":"https://cdn.example.org/photo.jpg"}}],"resolution":"1K","size":"1K","background":"transparent","seed":0,"response_format":"url","user":"u","quality":"auto","style":"natural","moderation":"auto","output_compression":0,"stream":false,"image_edit_details":[{"type":"image_edit.encrypted","format":"openai-images-v1","data":"opaque","id":"test"}]}"#
     XCTAssertEqual(sent.json, try JSONDecoder().decode(JSONValue.self, from: Data(expected.utf8)))
     let menu = ImageGenerationInfo(raw: [
-      "max_reference_images": 3, "seed": true, "resolutions": ["2K"],
+      "max_reference_images": 3, "seed": true, "resolutions": ["1K","2K"],
+      "batch_resolution": "1K", "maximum_images_without_edit_ratio": 1,
       "resolution_limits": [["resolution": "2K", "maximum_images": 1, "by_format": ["png": 1, "jpeg": 4]]],
     ])
     XCTAssertEqual(menu.maxReferenceImages, 3)
+    XCTAssertEqual(menu.batchResolution, "1K")
+    XCTAssertEqual(menu.maximumImagesWithoutEditRatio, 1)
     XCTAssertEqual(menu.seed, true)
     XCTAssertEqual(menu.maximumImages(at: "2K"), 1)
     XCTAssertEqual(menu.maximumImages(at: "2K", format: "jpeg"), 4)

@@ -253,6 +253,69 @@ public enum ChatStop: Sendable, Equatable, Encodable, ExpressibleByStringLiteral
   }
 }
 
+/// A complete image data URL from a chat completion or streaming delta.
+/// Keep its position and pass it back as assistant history when editing.
+public struct ChatOutputImage: Sendable, Equatable, Encodable, CustomStringConvertible {
+  public let url: String
+  public let index: Int?
+
+  public init(url: String, index: Int? = nil) {
+    self.url = url
+    self.index = index
+  }
+
+  init?(json: JSONValue) {
+    guard let url = json["image_url"]?["url"]?.stringValue else { return nil }
+    self.init(url: url, index: json["index"]?.intValue)
+  }
+
+  public var description: String { "ChatOutputImage(\(url.utf8.count) URL bytes)" }
+
+  private enum Keys: String, CodingKey {
+    case type, index, url
+    case imageURL = "image_url"
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: Keys.self)
+    try c.encode("image_url", forKey: .type)
+    try c.encodeIfPresent(index, forKey: .index)
+    var link = c.nestedContainer(keyedBy: Keys.self, forKey: .imageURL)
+    try link.encode(url, forKey: .url)
+  }
+}
+
+/// Output options for chat. Check the model's chatImageOutput before sending.
+public struct ChatImageConfig: Sendable, Equatable, Encodable {
+  public var aspectRatio: String?
+  public var imageSize: String?
+  public var quality: String?
+  public var background: String?
+  public var outputFormat: String?
+  /// 0 through 100 for JPEG and WebP.
+  public var outputCompression: Int?
+
+  public init(
+    aspectRatio: String? = nil, imageSize: String? = nil, quality: String? = nil,
+    background: String? = nil, outputFormat: String? = nil, outputCompression: Int? = nil
+  ) {
+    self.aspectRatio = aspectRatio
+    self.imageSize = imageSize
+    self.quality = quality
+    self.background = background
+    self.outputFormat = outputFormat
+    self.outputCompression = outputCompression
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case aspectRatio = "aspect_ratio"
+    case imageSize = "image_size"
+    case quality, background
+    case outputFormat = "output_format"
+    case outputCompression = "output_compression"
+  }
+}
+
 /// Requested audio output (`modalities: ["text", "audio"]`); audio output needs `stream`.
 public struct ChatAudioOutputParams: Sendable, Equatable, Encodable {
   /// A voice name of 1–64 letters, digits, `_` or `-` (for example `alloy`).
@@ -308,12 +371,14 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   public var annotations: [ChatCitation]?
   /// Reuse with the original user PDF and an explicit converter.
   public var fileAnnotations: [FileAnnotation]?
+  /// Inline pictures from a previous assistant reply.
+  public var images: [ChatOutputImage]?
 
   public init(
     role: ChatRole, content: Content?, toolCalls: [ChatToolCall]? = nil, toolCallId: String? = nil,
     reasoning: String? = nil, reasoningContent: String? = nil, reasoningDetails: [ChatReasoningDetail]? = nil,
     annotations: [ChatCitation]? = nil, name: String? = nil, refusal: String? = nil,
-    fileAnnotations: [FileAnnotation]? = nil
+    fileAnnotations: [FileAnnotation]? = nil, images: [ChatOutputImage]? = nil
   ) {
     self.role = role
     self.name = name
@@ -326,6 +391,7 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     self.reasoningDetails = reasoningDetails
     self.annotations = annotations
     self.fileAnnotations = fileAnnotations
+    self.images = images
   }
 
   public static func developer(_ text: String, name: String? = nil) -> ChatMessage {
@@ -350,11 +416,12 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     ChatMessage(
       role: .assistant, content: message.content.map { .text($0) }, toolCalls: message.toolCalls,
       reasoning: message.reasoning, reasoningDetails: message.reasoningDetails,
-      annotations: message.annotations, refusal: message.refusal, fileAnnotations: message.fileAnnotations)
+      annotations: message.annotations, refusal: message.refusal, fileAnnotations: message.fileAnnotations,
+      images: message.images)
   }
 
   private enum Keys: String, CodingKey {
-    case role, content, reasoning, name, refusal
+    case role, content, reasoning, name, refusal, images
     case toolCalls = "tool_calls"
     case toolCallId = "tool_call_id"
     case reasoningContent = "reasoning_content"
@@ -367,6 +434,7 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     try container.encode(role, forKey: .role)
     try container.encodeIfPresent(name, forKey: .name)
     try container.encodeIfPresent(refusal, forKey: .refusal)
+    try container.encodeIfPresent(images, forKey: .images)
     switch content {
     case .text(let text)?: try container.encode(text, forKey: .content)
     case .parts(let parts)?: try container.encode(parts, forKey: .content)
@@ -575,9 +643,11 @@ public struct ChatParams: Sendable, Equatable {
   /// Token log probabilities (`topLogprobs` 0–20 needs `logprobs: true`).
   public var logprobs: Bool?
   public var topLogprobs: Int?
-  /// Output modalities, always including `"text"`. `["text", "audio"]` needs `audio` and streaming.
+  /// Request ["text", "image"] or ["image"] on a model with chatImageOutput.
+  /// Audio requires ["text", "audio"], an audio object and streaming.
   public var modalities: [String]?
   public var audio: ChatAudioOutputParams?
+  public var imageConfig: ChatImageConfig?
 
   /// Overrides the generated Idempotency-Key. To learn the outcome of a request whose response was
   /// lost, resend the same payload with the original key.
@@ -757,6 +827,7 @@ struct ChatRequestBody: Encodable {
     case structuredOutputs = "structured_outputs"
     case maxToolCalls = "max_tool_calls"
     case stopServerToolsWhen = "stop_server_tools_when"
+    case imageConfig = "image_config"
     case toolChoice = "tool_choice"
     case parallelToolCalls = "parallel_tool_calls"
     case topLogprobs = "top_logprobs"
@@ -822,6 +893,7 @@ struct ChatRequestBody: Encodable {
     try c.encodeIfPresent(params.topLogprobs, forKey: .topLogprobs)
     try c.encodeIfPresent(params.modalities, forKey: .modalities)
     try c.encodeIfPresent(params.audio, forKey: .audio)
+    try c.encodeIfPresent(params.imageConfig, forKey: .imageConfig)
     if stream { try c.encode(true, forKey: .stream) }
   }
 

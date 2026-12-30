@@ -250,7 +250,7 @@ final class ClientCore: Sendable {
         // caller-decided recovery; never turn a read or decoding failure into another POST.
         let data: Data
         do {
-          data = try await response.collectBody()
+          data = try await response.collectBody(limit: SSEDataFrameParser.chatImageBytes)
         } catch {
           throw AIPayTransportError(phase: .response, status: response.status, underlying: error, requestKeys: keys)
         }

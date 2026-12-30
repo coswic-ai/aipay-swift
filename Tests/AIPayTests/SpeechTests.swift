@@ -21,6 +21,122 @@ private func audio(
 }
 
 final class SpeechTests: XCTestCase {
+  func testTimedAndEventSpeech() async throws {
+    let marks = #"[{"text":"說","start":0,"end":0.2}]"#
+    let media = "audio/pcm;rate=24000;channels=1"
+    let body = #"{"words":\#(marks),"audio":"AQIDBA==","media_type":"\#(media)"}"#
+    let timed = makeClient(MockTransport([
+      { audio("application/json", bytes: Data(body.utf8)) },
+      { jsonResponse(200, replay) },
+    ]))
+    var p = SpeechParams(model: "a/b", input: "說")
+    p.timestampGranularities = ["word"]
+    let result = try await timed.audio.speech.create(p)
+    XCTAssertEqual(result.words.first?.text, "說")
+    XCTAssertEqual(result.audio, Data([1,2,3,4]))
+    let duplicate = try await timed.audio.speech.create(p)
+    XCTAssertTrue(duplicate.receiptOnly)
+    let events = [
+      #"{"type":"speech.timestamps.delta","words":\#(marks),"characters":\#(marks)}"#,
+      #"{"type":"speech.audio.delta","audio":"AQ=="}"#,
+      #"{"type":"speech.audio.delta","audio":"AgME"}"#,
+      #"{"type":"speech.audio.done","media_type":"\#(media)","usage":{"input_characters":2}}"#,
+    ]
+    @Sendable func response(_ parts: [String]) -> AIPayHTTPResponse {
+      let bytes = Data(parts.map { "data: " + $0 + "\r\n\r\n" }.joined().utf8)
+      let headers = audio("text/event-stream", change: ["X-Audio-Media-Type":media]).headers
+      return AIPayHTTPResponse(status: 200, headers: headers, body: bodyStream(bytes.map { Data([$0]) }))
+    }
+    var live = SpeechParams(model: "a/b", input: [
+      SpeechTurn(text: "Hello", voice: "A"), SpeechTurn(text: "說", instructions: "calm")
+    ])
+    live.streamFormat = "sse"
+    live.timestampGranularities = ["word", "character"]
+    actor Listener {
+      var words: [SpeechTimestamp] = []
+      var blocks: [Data] = []
+      func append(_ chunk: SpeechChunk) { blocks.append(chunk.audio) }
+      func note(_ batch: SpeechTimestamps) { words.append(contentsOf: batch.words) }
+    }
+    let listener = Listener()
+    let http = MockTransport([{ response(events) }])
+    let finished = try await makeClient(http).audio.speech.stream(live, onTimestamps: { marks in
+      await listener.note(marks)
+    }) { block in await listener.append(block) }
+    let blocks = await listener.blocks
+    let words = await listener.words
+    XCTAssertEqual(blocks, [Data([1,2,3,4])])
+    XCTAssertEqual(words, result.words)
+    XCTAssertEqual(finished.characters, result.words)
+    XCTAssertEqual(finished.bytesReceived, 4)
+    let sent = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.first?.body)))
+    XCTAssertEqual(sent["input"], [["text":"Hello", "voice":"A"], ["text":"說", "instructions":"calm"]])
+    XCTAssertEqual(sent["timestamp_granularities"], ["word", "character"])
+    for parts in [Array(events.dropLast()), [events[0], events[3]], events + events.suffix(1)] {
+      let invalid = makeClient(MockTransport([{ response(Array(parts)) }]))
+      do {
+        _ = try await invalid.audio.speech.create(live)
+        XCTFail("expected invalid or incomplete speech")
+      } catch is AIPayTransportError {}
+    }
+  }
+
+  func testOptionalTimingsAndInterruptedSpeech() async throws {
+    let media = "audio/mpeg"
+    let hello = "id: 8\nretry: 500\nother: any\nevent: start\ndata: {\"type\":\"new\"}\n\n"
+    let raw = hello + "data: {\"type\":\"speech.timestamps.delta\",\"words\":[]}\n\n"
+      + "data: {\"type\":\"speech.audio.delta\",\"audio\":\"\"}\n\n"
+      + "data: {\"type\":\"speech.audio.delta\",\"audio\":\"AQI\"}\n\n"
+    let done = "data: {\"type\":\"speech.audio.done\",\"media_type\":\"audio/mpeg\"}"
+    let error = "data: {\"type\":\"error\",\"error\":{\"code\":\"speech_interrupted\"}}\n\n"
+    let json = #"{"type":"speech.audio","media_type":"audio/mpeg","words":null,"url":null,"audio":"AQI"}"#
+    @Sendable func stream(_ tail: String) -> AIPayHTTPResponse {
+      audio("text/event-stream", change: ["X-Audio-Media-Type": media], bytes: Data((raw + tail).utf8))
+    }
+    let client = makeClient(MockTransport([
+      { stream(done) }, { stream(done + "\n\ndata: [DONE]\n\n") }, { stream(error) },
+      { audio("application/json", bytes: Data(json.utf8)) }
+    ]))
+    var p = SpeechParams(model: "a/b", input: "說")
+    p.streamFormat = "sse"
+    p.timestampGranularities = ["word", "character"]
+    for _ in 0..<2 {
+      let value = try await client.audio.speech.create(p)
+      XCTAssertEqual(value.format, "mp3")
+      XCTAssertEqual(value.audio, Data([1,2]))
+      XCTAssertTrue(value.words.isEmpty && value.characters.isEmpty)
+    }
+    p.idempotencyKey = "keep"
+    do {
+      _ = try await client.audio.speech.create(p)
+      XCTFail("Expected an interrupted speech error")
+    } catch let failure as AIPayApiError {
+      XCTAssertEqual(failure.requestKeys?.idempotencyKey, "keep")
+      XCTAssertEqual(failure.code, "speech_interrupted")
+      XCTAssertTrue(failure.message.contains("Idempotency-Key"))
+    }
+    p.idempotencyKey = nil
+    p.streamFormat = "audio"
+    let value = try await client.audio.speech.create(p)
+    XCTAssertEqual(value.format, "mp3")
+    XCTAssertEqual(value.audio, Data([1,2]))
+    XCTAssertTrue(value.words.isEmpty && value.characters.isEmpty)
+  }
+
+  func testCancelledPlaybackRetainsOriginalRequestKey() async throws {
+    let client = makeClient(MockTransport([{ audio() }]))
+    var params = SpeechParams(model: "a/b", input: "hello", voice: "Voice", responseFormat: "pcm")
+    params.idempotencyKey = "cancel-speech"
+    do {
+      _ = try await client.audio.speech.stream(params) { _ in throw CancellationError() }
+      XCTFail("expected cancelled playback")
+    } catch let error as AIPayTransportError {
+      XCTAssertTrue(error.underlying is CancellationError)
+      XCTAssertEqual(error.requestKeys?.idempotencyKey, "cancel-speech")
+      XCTAssertNil(error.requestKeys?.replayKey)
+    }
+  }
+
   func testFormatRates() {
     let info = SpeechInfo(raw: ["response_bytes_per_second": ["pcm": 48000, "mp3": 20098]])
     XCTAssertEqual(info.responseBytesPerSecond(for: "mp3"), 20098)
@@ -91,5 +207,83 @@ final class SpeechTests: XCTestCase {
       }
       XCTAssertEqual(http.requests.count, 1)
     }
+  }
+
+  func testStreamDeliversAlignedPCMBeforeEOFAndReturnsOnlyTheReceiptOnReplay() async throws {
+    actor Playback {
+      var blocks: [Data] = []
+      private var sequence = 0
+      func read() -> Data? {
+        XCTAssertEqual(sequence, blocks.count)
+        sequence += 1
+        switch sequence {
+        case 1: return Data([0, 1, 255])
+        case 2: return Data([10])
+        default: return nil
+        }
+      }
+      func append(_ block: SpeechChunk) {
+        XCTAssertEqual(block.format, "pcm")
+        XCTAssertEqual(block.sampleRateHz, 24000)
+        blocks.append(block.audio)
+      }
+    }
+    let record = Playback()
+    let http = MockTransport([{
+      var first = audio()
+      first.body = AsyncThrowingStream(unfolding: { await record.read() })
+      return first
+    }, { jsonResponse(200, replay) }])
+    let client = makeClient(http)
+    var p = SpeechParams(model: "a/b", input: "hi")
+    p.idempotencyKey = "play"
+    let result = try await client.audio.speech.stream(p) { await record.append($0) }
+    let blocks = await record.blocks
+    XCTAssertEqual(blocks, [Data([0, 1]), Data([255, 10])])
+    XCTAssertEqual(result.requestKeys.idempotencyKey, "play")
+    XCTAssertEqual(result.bytesReceived, 4)
+    XCTAssertEqual(result.aipay.costUUsd, "405")
+    XCTAssertFalse(result.receiptOnly)
+    let duplicate = try await client.audio.speech.stream(p) { _ in XCTFail("Unexpected audio") }
+    XCTAssertEqual(duplicate.bytesReceived, 0)
+    XCTAssertTrue(duplicate.receiptOnly)
+    XCTAssertEqual(http.requests.count, 2)
+  }
+
+  func testStreamStopsOnInterruptionWithTheOriginalKey() async throws {
+    for mode in ["header", "odd", "partial", "consumer"] {
+      let http = MockTransport([{
+        switch mode {
+        case "header": return audio(change: ["X-AIPay-Cost-UUsd":"406"])
+        case "odd": return audio(bytes: Data([1, 2, 3]))
+        case "partial": return audio(change: ["Content-Length":"22"])
+        default: return audio()
+        }
+      }])
+      var p = SpeechParams(model: "a/b", input: "hi")
+      p.idempotencyKey = "play"
+      do {
+        _ = try await makeClient(http).audio.speech.stream(p) { part in
+          XCTAssertNotEqual(mode, "header")
+          XCTAssertEqual(part.audio.count % 2, 0)
+          if mode == "consumer" { throw URLError(.cannotDecodeContentData) }
+        }
+        XCTFail("Expected an interruption")
+      } catch {
+        XCTAssertEqual(requestKeysOf(error)?.idempotencyKey, "play")
+      }
+      XCTAssertEqual(http.requests.count, 1)
+    }
+  }
+
+  func testStreamPreservesEncodedAudio() async throws {
+    let client = makeClient(MockTransport([{ audio("audio/mpeg", bytes: Data([1, 2, 3])) }]))
+    let result = try await client.audio.speech.stream(
+      .init(model: "a/b", input: "hi", responseFormat: "mp3")
+    ) { part in
+      XCTAssertEqual(part.audio, Data([1, 2, 3]))
+      XCTAssertNil(part.sampleRateHz)
+    }
+    XCTAssertEqual(result.bytesReceived, 3)
   }
 }

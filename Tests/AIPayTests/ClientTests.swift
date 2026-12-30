@@ -638,6 +638,26 @@ final class ClientTests: XCTestCase {
     XCTAssertNotEqual(chats.first?.header("Idempotency-Key"), chats.last?.header("Idempotency-Key"))
   }
 
+  func testAudioInputRatesAndVideoPromptLimit() async throws {
+    let meta = #""audio_input_pricing":{"unit":"second","usd_per_minute":"0.006"},"video_input":{"max_prompt_tokens":200000},"prices_per_million_uusd""#
+    let catalog = modelsJSON.replacingOccurrences(of: #""prices_per_million_uusd""#, with: meta)
+    let client = makeClient(MockTransport { _, _ in jsonResponse(200, catalog) })
+    let rows = try await client.models.list()
+    let row = try XCTUnwrap(rows.first)
+    XCTAssertEqual(row.audioInputPricing?.unit, "second")
+    XCTAssertEqual(row.audioInputPricing?.usdPerMinute, "0.006")
+    XCTAssertNil(row.audioInputPricing?.usdPerMillionTokens)
+    XCTAssertEqual(row.videoMaxPromptTokens, 200000)
+    let receipt = AIPayReceipt(json: [
+      "audio_input_pricing": ["unit": "token", "usd_per_million_tokens": "3", "cache_usd_per_million_tokens": "0.3"],
+      "audio_input_itemized": false,
+    ])
+    XCTAssertEqual(receipt.audioInputPricing?.usdPerMillionTokens, "3")
+    XCTAssertEqual(receipt.audioInputPricing?.cacheUsdPerMillionTokens, "0.3")
+    XCTAssertEqual(receipt.audioInputItemized, false)
+    XCTAssertNil(AIPayReceipt(json: [:]).audioInputItemized)
+  }
+
   func testWholePromptPricesRequireServerQuote() async throws {
     let prices = #""input_price_tiers":[{"after_prompt_tokens":32000,"reference_prices_per_million_uusd":{"in_tok":"2500000","out_tok":"15000000"},"retail_prices_per_million_uusd":{"in_tok":"2800000","out_tok":"16800000"}}],"prices_per_million_uusd""#
     let catalog = modelsJSON.replacingOccurrences(of: #""prices_per_million_uusd""#, with: prices)

@@ -295,6 +295,7 @@ extension ChatStreamEvent {
     switch self {
     case .delta: return "delta"
     case .audio: return "audio"
+    case .images: return "images"
     case .annotations: return "annotations"
     case .toolCalls: return "tool_calls"
     case .refusal: return "refusal"

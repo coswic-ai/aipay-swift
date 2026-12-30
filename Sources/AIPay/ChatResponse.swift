@@ -105,6 +105,7 @@ public struct ChatResponseMessage: Sendable, Equatable {
   public let reasoning: String?
   public let reasoningDetails: [ChatReasoningDetail]?
   public let audio: ChatAudioReplay?
+  public let images: [ChatOutputImage]?
   public let raw: JSONValue
 
   init(json: JSONValue?) {
@@ -115,6 +116,7 @@ public struct ChatResponseMessage: Sendable, Equatable {
     refusal = json["refusal"]?.stringValue
     reasoning = json["reasoning"]?.stringValue
     reasoningDetails = json["reasoning_details"]?.arrayValue?.map(ChatReasoningDetail.init(raw:))
+    images = json["images"]?.arrayValue?.compactMap(ChatOutputImage.init(json:))
     if let data = json["audio"]?["data"]?.stringValue {
       audio = ChatAudioReplay(data: data, transcript: json["audio"]?["transcript"]?.stringValue ?? "")
     } else {
@@ -201,6 +203,7 @@ public struct ChatChunk: Sendable, Equatable {
     public let role: String?
     public let content: String?
     public let audio: ChatAudioDelta?
+    public let images: [ChatOutputImage]?
     public let annotations: [ChatCitation]?
     public let toolCalls: [ChatToolCallDelta]?
     public let refusal: String?
@@ -241,6 +244,7 @@ public struct ChatChunk: Sendable, Equatable {
           role: delta["role"]?.stringValue,
           content: delta["content"]?.stringValue,
           audio: audio,
+        images: delta["images"]?.arrayValue?.compactMap(ChatOutputImage.init(json:)),
           annotations: delta["annotations"]?.arrayValue?.compactMap(ChatCitation.init(json:)),
           toolCalls: delta["tool_calls"]?.arrayValue?.enumerated().map {
             ChatToolCallDelta(json: $0.element, position: $0.offset)
@@ -255,7 +259,7 @@ public struct ChatChunk: Sendable, Equatable {
   }
 }
 
-/// Stream events, in frame order. One frame can yield several, in this order: reasoning, audio,
+/// Stream events, in frame order. One frame can yield several, in this order: reasoning, audio, images,
 /// toolCalls, refusal, delta, logprobs.
 ///
 /// - `receipt`: the charge is booked (receipt frame in hand = settlement committed); carries the final
@@ -265,6 +269,7 @@ public struct ChatChunk: Sendable, Equatable {
 public enum ChatStreamEvent: Sendable, Equatable {
   case delta(String, chunk: ChatChunk)
   case audio(ChatAudioDelta, chunk: ChatChunk)
+  case images([ChatOutputImage], chunk: ChatChunk)
   /// The array contains URL citations. Read chunk.fileAnnotations for PDF results.
   case annotations([ChatCitation], chunk: ChatChunk)
   case toolCalls([ChatToolCallDelta], chunk: ChatChunk)

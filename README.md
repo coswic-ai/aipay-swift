@@ -133,13 +133,27 @@ Use public HTTPS links for multiple or large images. Providers can fetch the URL
 
 Allow up to 180 seconds for image generation. If the service cannot deliver a verified image, HTTP 502 with `image_not_delivered`, `image_unverifiable` or `image_response_too_large` releases the hold with no charge. After a disconnect, check the receipt before starting a new request. With `basis=invoice` the total is verified but the token breakdown can be incomplete. A reference token is reserved only once. At US$8 per million reference tokens, one GPT Image 2 output with automatic size, high quality, a 32-byte prompt and no app fee fits about 8 references under US$0.50. Check the current model limits. For automatic size send `auto` or omit the size. With no requested format a large image can use JPEG or, for transparency, WebP. Check the response media type.
 
-Read `aipay.image_generation.billing` and the [size and price guide](https://ai-pay.coswic.ai/docs?lang=en#image-pricing). With `pixel_size`, use `size` such as `1024x1024`, omit `resolution` and select `quality` from `qualities`. On tiered models, select `resolution` or check `default_resolution`, `aspect_ratio` and `resolution_limits`. Only use `output_compression` with supported JPEG or WebP output. With `billing=tokens`, check `aipay.usage` and `aipay.image_pricing` for billed units and automatic choices. Never estimate this charge by multiplying a price by `image_count`. Image generation does not support streaming. Only set `size`, `background` or `seed` when offered. A seed of zero works. Output is always inline `b64_json`. Check `aipay.ignored_parameters` for unsupported preferences and use `provider.require_parameters` for strict handling. For a capacity 429, respect `Retry-After`. To recover images within 15 minutes of settlement, use the same payload, Idempotency-Key and Replay-Key. The SDK automatically generates both request keys for images. To supply your own recovery key, pass `replayKey` on the first request. Keep both keys from the response or request error private. A direct HTTP request without a Replay-Key stores no images. After 15 minutes only the receipt remains.
+For `billing=per_image`, look up the row in `tier_prices` by resolution and quality. Use `default_quality` for generation and `default_edit_quality` for edits. Multiply `usd_per_image` by the output count. Add `reference.usd` per input for unit `image`, or once for unit `request`. Check the receipt for the final charge. When `output_token_basis=reservation`, the output token count is a hold allowance. Read these options as `tierPrices`, `defaultQuality`, `defaultEditQuality` and `outputTokenBasis`.
+
+For `billing=megapixel`, send `size` within `pixel_size`, omit `resolution` and check `default_pixel_size`. Both sides must be multiples of 16 and at least 64 pixels (`pixel_size.minimum_side`). Multiply `usd_per_output_megapixel` by the number of whole megapixels reserved per image, rounded up. At US$0.06 per megapixel a 1024×1024 output reserves US$0.12 before app fees. Check `aipay.cost_uusd` after delivery. For `inline_references_only`, use data URLs up to `maximum_reference_pixels` each. For the hold, multiply `usd_per_input_megapixel` by `ceil(width × height / 1,000,000)` separately for each reference. A limit of 4,194,304 pixels allows a 2048 × 2048 input, which reserves five units. To request a wide image, send a listed aspect ratio such as `16:9` without `size`. AI Pay fits that shape to the priced area. Both `768x768` and `1024x1024` are examples of explicit sizes within the first 1,048,576 pixels. Read `usdPerOutputMegapixel`, `usdPerInputMegapixel`, `defaultPixelSize`, `inlineReferencesOnly` and `maximumReferencePixels` from the image menu.
+
+For batches above `maximum_images_without_edit_ratio`, `batch_resolution` is the default size when listed. At that size, you can edit multiple images without specifying `aspect_ratio` if the first reference is inline. Supply the ratio for an image URL.
+
+Image-only edits require Swift 0.25.0+. Check the published and installed versions before using this feature. Use the example only with `prompt_input=omitted` (`promptInput`) and one allowed reference. Other models require a prompt. Check `maximum_images_with_references` and `maximum_images_without_edit_ratio`. At a size listed in `edit_aspect_ratio_resolutions`, include `aspectRatio` if the first reference is a URL. Omit the resolution to keep the default size.
+
+```swift
+let result = try await client.images.generate(
+  model: model, inputReferences: [ImageReference(url: imageURL)]
+)
+```
+
+Read `aipay.image_generation.billing` and the [size and price guide](https://ai-pay.coswic.ai/docs?lang=en#image-pricing). With `pixel_size`, use `size` such as `1024x1024`, omit `resolution` and set `quality` only if `qualities` is listed. On tiered models, select `resolution` or check `default_resolution`, `aspect_ratio` and `resolution_limits`. Only use `output_compression` with supported JPEG or WebP output. With `billing=tokens`, check `aipay.usage` and `aipay.image_pricing` for billed units and automatic choices. Never estimate this charge by multiplying a price by `image_count`. Image generation does not support streaming. Only set `size`, `background` or `seed` when offered. A seed of zero works. Output is always inline `b64_json`. Check `aipay.ignored_parameters` for unsupported preferences and use `provider.require_parameters` for strict handling. For a capacity 429, respect `Retry-After`. To recover images within 15 minutes of settlement, use the same payload, Idempotency-Key and Replay-Key. The SDK automatically generates both request keys for images. To supply your own recovery key, pass `replayKey` on the first request. Keep both keys from the response or request error private. A direct HTTP request without a Replay-Key stores no images. After 15 minutes only the receipt remains.
 
 If an older SDK fails to display a generated image because it exceeds 4 MiB, AI Pay has already charged for the image and keeps it encrypted for 15 minutes. Within 15 minutes of settlement, upgrade and resend the same request with the original Idempotency-Key and Replay-Key to retrieve it without another charge; after that only the receipt is returned.
 
 Use your signed-in `client` and run only the call you need after confirming the cost.
 
-Choose exact IDs from `GET /v1/models` with `aipay.availability.status` set to `available`. In order the examples need chat (`operation` is `chat` or absent), `audio_transcription`, `embeddings` and `image_generation`. Disable the action if no matching model is available. Chat, transcription and images require `ai.chat.create wallet.charge`. Embeddings require separate consent for `ai.embeddings.create wallet.charge`.
+Choose an exact ID from `GET /v1/models` for each call. For chat (`operation` is `chat` or absent), `audio_transcription` and `embeddings`, require `aipay.availability.status` to be `available`. For images require `aipay.image_generation` and check `(aipay.image_pricing ?? aipay).availability.status` for `available`. Disable the action if no matching model is available. Chat, transcription and images require `ai.chat.create wallet.charge`. Embeddings require separate consent for `ai.embeddings.create wallet.charge`.
 
 Read `aipay.capabilities.reasoning` first. The `supported_efforts` list shows native levels. On a reasoning model, another positive level can be mapped to a supported setting. You can also set the effort with `reasoning_effort`. When `mandatory: true` you cannot turn reasoning off. A missing or `null` value means unknown. Only show the off switch if `can_disable: true` and send just `reasoning: {enabled: false}` to disable it. `include_reasoning: false` or `reasoning.exclude: true` hides the reasoning. Reasoning tokens can still cost money. Choose a cache lifetime from `aipay.capabilities.prompt_cache.cache_control_ttls`. Omitting the lifetime requires `5m`. TypeScript and Python take `cache_control` on a content part. Swift uses `.cached(.text("Hello"), ttl: "5m")` and Kotlin uses `ChatContentPart.Cached(ChatContentPart.Text("Hello"), "5m")`.
 
@@ -159,6 +173,19 @@ let picture = try await client.images.generate(model: imageID, prompt: "A blue b
 ```
 
 For transcription choose a model that accepts WAV. Use standard base64 without a URL prefix for TypeScript and Python, `Data` for Swift or `ByteArray` for Kotlin. Read `text` for the transcript. An empty string means silence. A receipt-only replay omits the transcript. Without a Replay-Key, a lost reply can leave you with a charge and no way to retrieve the transcript. Transcription, embedding and image calls have no automatic retries. Securely preserve the original payload, request keys and `aipay.request_id`. Check the original request if the outcome is unknown.
+
+For a recording with technical terms, you can use the following call in place of the basic transcription above. Each separate request can incur a charge.
+
+Read `aipay.audio_transcription` in `GET /v1/models` first. Include `prompt` only when `prompt_allowed` is true. A model with `prompt_allowed: false` transcribes the audio at the base rate without a prompt or keyterms. For this example choose a model with `diarize` enabled, `word` in `timestamp_granularities`, `maximum_keyterms` of at least 1 and `maximum_keyterm_characters` of at least 6. Omit individual options when unsupported. Request `verbose_json` to see timestamps or speaker IDs.
+
+```swift
+let timed = try await client.audio.transcriptions.create(
+  model: speechID, inputAudio: .init(bytes: recording, format: "wav"),
+  responseFormat: "verbose_json", keyterms: ["AI Pay"], diarize: true,
+  timestampGranularities: ["word"])
+```
+
+Look for `start` and `end` in `words`. The first speaker ID can be 0. Several people may share a label, so do not count labels to determine how many people spoke. Read `speaker` even if `speaker_label` is absent. For segment times choose `segment` when listed and read `segments`. If provided, `confidence` and `languageConfidence` score the transcript and language from 0 to 1. In `entities`, `start_char` is zero-based and `end_char` is exclusive. Empty arrays and `diarize` set to false count as omitted.
 
 Media calls send one POST. On a 401 they return the error without automatically renewing the token or resending the request. Before a media call, generate and securely save your own `idempotencyKey` and `replayKey` with the original payload. A timeout or cancellation can occur after charging, before the SDK can give you the generated keys. Check the original outcome before sending anything else.
 
@@ -655,7 +682,7 @@ AI-generated. Do not impersonate people or present the result as real speech.
 Read `response_bytes_per_second` from `aipay.speech` for your format.
 Use the smaller of `maximum_input_bytes` minus instruction bytes and
 `floor(maximum_response_bytes * 8 * speed / response_bytes_per_second[response_format])`.
-Count UTF-8 bytes. The defaults are `pcm` and speed 1. Split the text if
+Count UTF-8 bytes. For plain audio the defaults are `pcm` when listed and speed 1. Split the text if
 `details.maximum_input_bytes` reports a lower limit on HTTP 400.
 
 Keep at most two speech requests active per authorization, including short
@@ -684,11 +711,44 @@ if let row = rows.first(where: {
 }
 ```
 
-The default format is raw mono PCM (signed, 16-bit little-endian).
+The `pcm` format uses raw mono PCM (signed, 16-bit little-endian).
 Save the first audio and its sample rate. The example prints only metadata.
 A settled duplicate with the same body and `Idempotency-Key` returns the
 receipt without audio. Check the charge in millionths of a US dollar.
 Do not automatically retry an unknown result. A new key can charge again.
+
+### Play speech as it arrives
+
+Check that Swift 0.26.0+ is published and installed. This is a separate paid request. Select a character-billed model that offers PCM and save a fresh key as above. Supply your own `queuePCM` function to enqueue each block of little-endian 16-bit mono PCM at the supplied rate in Hz. Use a sendable function or an actor.
+
+```swift
+var speech = SpeechParams(model: modelId, input: "AI voice test.", responseFormat: "pcm")
+speech.idempotencyKey = requestKey
+let playback = try await client.audio.speech.stream(speech) { chunk in
+  if let hz = chunk.sampleRateHz { try await queuePCM(chunk.audio, hz) }
+}
+print(playback.bytesReceived, playback.aipay.costUUsd ?? "")
+```
+
+Callbacks run in order. PCM blocks contain whole samples. Keep a single decoder for other formats because a frame can span blocks. A receipt-only replay skips the callback and reports zero bytes. If playback stops early, discard incomplete audio. Use the same input and key to check the charge after receiving audio. Never retry automatically.
+
+### Speech timings and dialogue
+
+Check for published and installed 0.27.0+ before using this example. Choose an available model with `word` in `aipay.speech.timestamp_granularities`. Save a new key for this separate paid example. For timed JSON, substitute `maximum_timed_audio_bytes` for `maximum_response_bytes` in the input limit. Returned `words` and `characters` contain `text`, `start` and `end` in seconds. Save audio and timings on first delivery. Replays contain only the receipt.
+
+For timed audio, check `aipay.speech.timestamp_response_formats` and `default_timestamp_format`. Omit the format for MP3 where available or PCM on PCM-only routes. Empty timing requests use `default_format`. Select a listed format if the default is null, and a listed voice if `voice_required`. Use `character` for Chinese when offered. A sentence can have just one word mark. Keep complete audio even if a timing list is empty. It is billed. Ignore unknown events. On `speech_interrupted` discard partial audio and check the receipt with the same request and `Idempotency-Key`.
+
+```swift
+var options = SpeechParams(model: modelId, input: "AI voice test.")
+options.timestampGranularities = ["word"]
+options.idempotencyKey = requestKey
+let timed = try await client.audio.speech.create(options)
+if timed.audio != nil { print(timed.words.count) }
+```
+
+If `aipay.speech.stream_formats` lists `sse`, use `options.streamFormat = "sse"` with `stream(options, onTimestamps: syncMarks, onChunk: play)`. Wait for `speech.audio.done` and a clean end. Discard interrupted files. Check the final receipt with the original body and key.
+
+If `turns` is true, supply `input` as a list of `SpeechTurn` values. Choose built-in voices. Count inherited directions per turn. On character plans, `instruction_meter=included` means directions take space but add no charge. With `bracketed_utf8`, count all UTF-8 bytes of `[instructions] input`, including the brackets, space and any surrounding whitespace. Check `aipay.usage.tts_char` on the receipt for the billed count.
 
 ## Require trusted execution (TEE)
 
@@ -1008,6 +1068,8 @@ Check `aipay.model` for the actual model and `aipay.attempts` for the ordered re
 
 ## Choose image size and check the charge (Swift 0.23.0)
 
+When `imagePricing.lowerPriceApplied` in Swift 0.27.0 or later is true, the provider billed less than the published price. Display the actual charge from the receipt.
+
 Use `pixelSize` and `qualities` to check support first. Pick an available model offering this pixel size, quality, WebP and compression. This requests one paid image.
 
 ```swift
@@ -1019,3 +1081,53 @@ let choice = image.aipay.imagePricing
 ```
 
 Check `imagePricing` on the receipt. `qualitySelectedByAIPay` and `resolutionSelectedByAIPay` identify automatic choices. An explicit quality never decreases. With `basis=invoice`, some or all token counts may be unavailable. Use the billed total. Do not add `unallocatedPromptTokens` again.
+
+### Check sound prices and video limits (Swift 0.24.0)
+
+Read `aipay.audio_input_pricing` from the live model list before sending audio. Rates are USD decimal strings. A rate per minute uses the billed seconds. The video limit applies to the entire prompt, including text and history.
+
+```swift
+for model in try await client.models.list() {
+  if let rate = model.audioInputPricing {
+    if let price = rate.usdPerMinute { print(model.id, price, "USD/minute") }
+    if let price = rate.usdPerMillionTokens { print(model.id, price, "USD/1M audio tokens") }
+    if let price = rate.cacheUsdPerMillionTokens { print("Cached", price) }
+  }
+  if let cap = model.videoMaxPromptTokens { print(model.id, cap) }
+}
+```
+
+If the receipt has `audioInputItemized` set to false, show the combined charge. Do not estimate the split between cached and uncached audio. Use `audioInputPricing` on the receipt for the locked rate.
+
+### Draw and edit a picture in Chat (Swift 0.26.0)
+
+A model that can draw in Chat may add its own instructions. The hold allows up to 2,048 additional input tokens for them, even on text-only turns. You pay for actual usage. Keep the estimated input below `aipay.input_token_cap`. Earlier pictures and text share the same context with the next reply. With a long history, AI Pay may lower `max_tokens` to fit. Keep only the turns and pictures the next edit needs.
+
+These examples use a signed-in client with `ai.chat.create wallet.charge`. Set the approved model ID and save a new idempotency key before each paid turn. Check which SDK version is installed. If the feature is unavailable, use the [chat image guide](https://ai-pay.coswic.ai/docs?lang=en#chat-images) · [中文](https://ai-pay.coswic.ai/docs?lang=zh-Hant#chat-images).
+
+```swift
+let rows = try await client.models.list()
+if let row = rows.first(where: { $0.id == approvedModel }),
+   row.availability?.status == "available", let cap = row.chatImageOutput {
+  var request = ChatParams(model: row.id, messages: [.user("Draw a blue sailboat at dawn.")])
+  request.modalities = ["text", "image"]
+  if cap.imageSizes.contains("1K") {
+    request.imageConfig = ChatImageConfig(imageSize: "1K")
+  }
+  request.idempotencyKey = firstKey
+  let first = try await client.chat.completions.create(request)
+  if let reply = first.choices.first?.message, let pictures = reply.images, !pictures.isEmpty {
+    let urls = pictures.map(\.url)
+    if cap.assistantImages == true {
+      var next = request
+      next.messages += [.assistant(replyingWith: reply), .user("Make the sail red.")]
+      next.idempotencyKey = nextKey
+      // Send next only after confirming the new charge.
+    }
+  }
+}
+```
+
+A stream can deliver several `.images` events. Keep the URLs privately as you go and continue until the receipt. For the separate Images API read `row.imageGeneration` and `row.imagePricing`.
+
+Save the complete data URLs privately on receipt. A retry with the same key returns only the receipt for an image reply. A turn can end without an image. Before an edit, confirm the extra charge for image input and a new reply. Reuse at most eight images of up to 10 MiB each with at most 20 MiB of decoded media in all. When reusing assistant images in Chat, check maximum_edit_body_bytes (32 MiB). Above 14 MiB only the assistant images and any encrypted state on those messages are excluded from the 8 MiB limit. Resize larger pictures before sending. Add a user instruction after the last assistant image. A tool result alone returns HTTP 400 before any charge. Previous pictures appear before new pictures and text. Include each image only once. To ask a different Chat model about the drawing, keep the same history, check for `image` in `aipay.capabilities.inputs` and omit image output settings. The chat price includes `image_out`. For `POST /v1/images`, require `aipay.image_generation` and read pricing and availability from `aipay.image_pricing` when present, otherwise from `aipay`.

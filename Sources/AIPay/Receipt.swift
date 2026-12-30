@@ -14,6 +14,11 @@ public struct ModelAttempt: Sendable, Equatable {
 /// Names are the API's field names in lowerCamelCase, with `_uusd` written `UUsd` as in the TypeScript
 /// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
 public struct AIPayReceipt: Sendable, Equatable {
+  public var audioInputPricing: AudioInputPricing? {
+    AudioInputPricing(json: raw["audio_input_pricing"])
+  }
+  /// False when only the combined charge could be determined.
+  public var audioInputItemized: Bool? { raw["audio_input_itemized"]?.boolValue }
   public var imagePricing: ImagePricing? {
     guard let value = raw["image_pricing"], value.objectValue != nil else { return nil }
     return ImagePricing(raw: value)
@@ -180,11 +185,27 @@ public struct AIPayReceipt: Sendable, Equatable {
   }
 }
 
+/// Exact USD decimal strings. A "second" counter displays its rate per minute.
+public struct AudioInputPricing: Sendable, Equatable {
+  public let raw: JSONValue
+  public var unit: String? { raw["unit"]?.stringValue }
+  public var usdPerMinute: String? { raw["usd_per_minute"]?.stringValue }
+  public var cacheUsdPerMinute: String? { raw["cache_usd_per_minute"]?.stringValue }
+  public var usdPerMillionTokens: String? { raw["usd_per_million_tokens"]?.stringValue }
+  public var cacheUsdPerMillionTokens: String? { raw["cache_usd_per_million_tokens"]?.stringValue }
+
+  init?(json: JSONValue?) {
+    guard let json, json.objectValue != nil else { return nil }
+    raw = json
+  }
+}
+
 /// Options billed on a token-priced image. An invoice can include unsplit input.
 public struct ImagePricing: Sendable, Equatable {
   public let raw: JSONValue
   public var basis: String? { raw["basis"]?.stringValue }
   public var requestedImages: Int? { raw["requested_images"]?.intValue }
+  public var lowerPriceApplied: Bool? { raw["lower_price_applied"]?.boolValue }
   public var unallocatedPromptTokens: Int? { raw["unallocated_prompt_tokens"]?.intValue }
   public var size: String? { raw["size"]?.stringValue }
   public var quality: String? { raw["quality"]?.stringValue }

@@ -51,7 +51,7 @@ public struct ChatStream: AsyncSequence, Sendable {
     private let keys: RequestKeys
     private let candidates: Set<String>?
     private var selected: String?
-    private var parser = SSEDataFrameParser()
+    private var parser = SSEDataFrameParser(allowImages: true)
     private var frames: [String] = []
     private var events: [ChatStreamEvent] = []
     private var sawReceipt = false
@@ -141,6 +141,13 @@ public struct ChatStream: AsyncSequence, Sendable {
         frames.removeAll()
         throw StreamTruncatedError("malformed SSE frame (protocol corruption)", requestKeys: keys)
       }
+      if frame.utf8.count > SSEDataFrameParser.maxEventBytes,
+        json["choices"]?.arrayValue?.first?["delta"]?["images"]?.arrayValue?.isEmpty != false
+      {
+        finished = true
+        frames.removeAll()
+        throw StreamTruncatedError("Oversized non-image chat event", requestKeys: keys)
+      }
       // An error frame, when `error` is truthy as the TypeScript SDK reads it.
       if let error = json["error"], error.isTruthy {
         finished = true
@@ -173,6 +180,7 @@ public struct ChatStream: AsyncSequence, Sendable {
         events.append(.reasoning(reasoning, details: details, chunk: chunk))
       }
       if let audio = delta.audio { events.append(.audio(audio, chunk: chunk)) }
+      if let images = delta.images, !images.isEmpty { events.append(.images(images, chunk: chunk)) }
       if let links = delta.annotations, !links.isEmpty || !chunk.fileAnnotations.isEmpty {
         events.append(.annotations(links, chunk: chunk))
       }

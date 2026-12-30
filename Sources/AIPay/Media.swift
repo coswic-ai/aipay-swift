@@ -16,7 +16,9 @@ extension AIPayClient {
     /// One audio file. Use a format and response format published for this model.
     public func create(
       model: String, inputAudio: TranscriptionAudio, language: String? = nil, prompt: String? = nil,
-      responseFormat: String? = nil, idempotencyKey: String? = nil, replayKey: String? = nil,
+      responseFormat: String? = nil, keyterms: [String]? = nil, diarize: Bool? = nil,
+      timestampGranularities: [String]? = nil,
+      idempotencyKey: String? = nil, replayKey: String? = nil,
       provider: ProviderPrivacy? = nil
     ) async throws -> TranscriptionResult {
       guard validBase64(inputAudio.data, maximum: 24_000_000) else { throw MediaError.invalidAudio }
@@ -26,6 +28,9 @@ extension AIPayClient {
       ]
       payload["provider"] = provider?.json
       payload["language"] = language.map(JSONValue.string)
+      payload["keyterms"] = keyterms.map { .array($0.map(JSONValue.string)) }
+      payload["diarize"] = diarize.map(JSONValue.bool)
+      payload["timestamp_granularities"] = timestampGranularities.map { .array($0.map(JSONValue.string)) }
       payload["prompt"] = prompt.map(JSONValue.string)
       payload["response_format"] = responseFormat.map(JSONValue.string)
       return try await core.postMedia(
@@ -194,7 +199,7 @@ extension AIPayClient {
 
     /// Generates both keys by default. Save them with the payload for encrypted image recovery.
     public func generate(
-      model: String, prompt: String, n: Int? = nil, aspectRatio: String? = nil, outputFormat: String? = nil,
+      model: String, prompt: String? = nil, n: Int? = nil, aspectRatio: String? = nil, outputFormat: String? = nil,
       idempotencyKey: String? = nil, replayKey: String? = nil,
       provider: ProviderPrivacy? = nil,
       inputReferences: [ImageReference]? = nil, resolution: String? = nil, size: String? = nil,
@@ -203,9 +208,15 @@ extension AIPayClient {
       moderation: String? = nil, outputCompression: Int? = nil, stream: Bool? = nil,
       requireParameters: Bool? = nil, imageEditDetails: [ImageEditDetail]? = nil
     ) async throws -> ImageGenerationResult {
-      guard !prompt.isEmpty, prompt.utf8.count <= 16_384, (1...10).contains(n ?? 1)
-      else { throw MediaError.invalidInput }
-      var payload: [String: JSONValue] = ["model": .string(model), "prompt": .string(prompt)]
+      guard (1...10).contains(n ?? 1) else { throw MediaError.invalidInput }
+      var payload: [String: JSONValue] = ["model": .string(model)]
+      if let prompt {
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          prompt.utf8.count <= 16_384 else { throw MediaError.invalidInput }
+        payload["prompt"] = .string(prompt)
+      } else if inputReferences?.isEmpty != false {
+        throw MediaError.invalidInput
+      }
       if let seed, !(-9_007_199_254_740_991...9_007_199_254_740_991).contains(seed) {
         throw MediaError.invalidInput
       }
@@ -283,6 +294,26 @@ public struct TranscriptionResult: Sendable {
   public let seconds: Double?
   public let aipay: AIPayReceipt
   public let requestKeys: RequestKeys
+  /// The optional breakdown is available only when all three counts agree.
+  private var counts: (input: Int, output: Int, total: Int)? {
+    guard let usage = raw["usage"],
+      let input = usage["input_tokens"]?.intValue, input >= 0,
+      let output = usage["output_tokens"]?.intValue, output >= 0,
+      let total = usage["total_tokens"]?.intValue, total >= 0,
+      total < 9_007_199_254_740_992, total - input == output
+    else { return nil }
+    return (input, output, total)
+  }
+  public var inputTokens: Int? { counts?.input }
+  public var outputTokens: Int? { counts?.output }
+  public var totalTokens: Int? { counts?.total }
+  public var confidence: Double? { raw["confidence"]?.doubleValue }
+  public var languageConfidence: Double? { raw["language_confidence"]?.doubleValue }
+  /// Entity offsets count characters from zero. end_char is exclusive.
+  public var entities: [JSONValue]? { raw["entities"]?.arrayValue }
+  /// Word times and optional speaker, speaker_label fields from verbose_json.
+  public var words: [JSONValue]? { raw["words"]?.arrayValue }
+  public var segments: [JSONValue]? { raw["segments"]?.arrayValue }
   /// The complete response, including verbose segments and words when supplied.
   public let raw: JSONValue
 }
@@ -341,6 +372,7 @@ public struct ImagePixelSize: Sendable, Equatable {
   public var multiple: Int? { raw["multiple"]?.intValue }
   public var maximumSide: Int? { raw["maximum_side"]?.intValue }
   public var maximumAspectRatio: Int? { raw["maximum_aspect_ratio"]?.intValue }
+  public var minimumSide: Int? { raw["minimum_side"]?.intValue }
   public var minimumPixels: Int? { raw["minimum_pixels"]?.intValue }
   public var maximumPixels: Int? { raw["maximum_pixels"]?.intValue }
   public var defaultOutputFormat: String? { raw["default_output_format"]?.stringValue }
@@ -349,9 +381,39 @@ public struct ImagePixelSize: Sendable, Equatable {
   }
 }
 
+/// Retail USD per output plus the optional per-input or per-request charge.
+public struct ImageTierPrice: Sendable, Equatable {
+  public let raw: JSONValue
+  public var resolution: String? { raw["resolution"]?.stringValue }
+  public var quality: String? { raw["quality"]?.stringValue }
+  public var usdPerImage: String? { raw["usd_per_image"]?.stringValue }
+  public var referenceUnit: String? { raw["reference"]?["unit"]?.stringValue }
+  public var referenceUSD: String? { raw["reference"]?["usd"]?.stringValue }
+}
+
 public struct ImageGenerationInfo: Sendable, Equatable {
   public let raw: JSONValue
+  public var tierPrices: [ImageTierPrice] {
+    raw["tier_prices"]?.arrayValue?.compactMap { value in
+      value.objectValue == nil ? nil : ImageTierPrice(raw: value)
+    } ?? []
+  }
+  public var promptInput: String? { raw["prompt_input"]?.stringValue }
+  public var minimumReferenceImages: Int? { raw["minimum_reference_images"]?.intValue }
+  public var maximumImagesWithReferences: Int? { raw["maximum_images_with_references"]?.intValue }
+  public var maximumImagesWithoutEditRatio: Int? { raw["maximum_images_without_edit_ratio"]?.intValue }
+  public var batchResolution: String? { raw["batch_resolution"]?.stringValue }
+  public var editAspectRatio: String? { raw["edit_aspect_ratio"]?.stringValue }
+  public var editAspectRatioResolutions: [String] { raw["edit_aspect_ratio_resolutions"]?.stringArray ?? [] }
+  public var defaultQuality: String? { raw["default_quality"]?.stringValue }
+  public var defaultEditQuality: String? { raw["default_edit_quality"]?.stringValue }
+  public var minimumPromptTokensPerImage: Int? { raw["minimum_prompt_tokens_per_image"]?.intValue }
+  public var outputTokenBasis: String? { raw["output_token_basis"]?.stringValue }
   public var billing: String? { raw["billing"]?.stringValue }
+  public var usdPerOutputMegapixel: String? { raw["usd_per_output_megapixel"]?.stringValue }
+  public var usdPerInputMegapixel: String? { raw["usd_per_input_megapixel"]?.stringValue }
+  public var inlineReferencesOnly: Bool? { raw["inline_references_only"]?.boolValue }
+  public var defaultPixelSize: String? { raw["default_pixel_size"]?.stringValue }
   public var referenceBilling: String? { raw["reference_billing"]?.stringValue }
   public var reservedTokensPerReference: Int? { raw["reserved_tokens_per_reference"]?.intValue }
   public var reservedPromptOverheadTokens: Int? { raw["reserved_prompt_overhead_tokens"]?.intValue }
@@ -394,7 +456,83 @@ public struct ImageGenerationInfo: Sendable, Equatable {
   }
 }
 
+/// Limits on images returned inside Chat Completions. A nil streaming count means no count cap.
+public struct ChatImageOutputInfo: Sendable, Equatable {
+  public let raw: JSONValue
+  public var stream: Bool? { raw["stream"]?.boolValue }
+  public var field: String? { raw["field"]?.stringValue }
+  public var encoding: String? { raw["encoding"]?.stringValue }
+  public var imageSizes: [String] { raw["image_sizes"]?.stringArray ?? [] }
+  public var maximumImages: Int? { raw["maximum_images"]?.intValue }
+  public var maximumImageBytes: Int? { raw["maximum_image_bytes"]?.intValue }
+  public var maximumTotalImageBytes: Int? { raw["maximum_total_image_bytes"]?.intValue }
+  public var maximumResponseBytes: Int? { raw["maximum_response_bytes"]?.intValue }
+  public var maximumStreamLineBytes: Int? { raw["maximum_stream_line_bytes"]?.intValue }
+  public var streamMaximumImages: Int? { raw["stream_maximum_images"]?.intValue }
+  public var streamMaximumTotalImageBytes: Int? { raw["stream_maximum_total_image_bytes"]?.intValue }
+  public var assistantImages: Bool? { raw["assistant_images"]?.boolValue }
+  public var maximumEditBodyBytes: Int? { raw["maximum_edit_body_bytes"]?.intValue }
+  public var encryptedHistoryForwarded: Bool? { raw["encrypted_history_forwarded"]?.boolValue }
+  public var replay: String? { raw["replay"]?.stringValue }
+}
+
+/// Price table and availability for /v1/images when the model's main price is for chat.
+public struct ImageEndpointPricing: Sendable, Equatable {
+  public let raw: JSONValue
+  public var endpoint: String? { raw["endpoint"]?.stringValue }
+  public var inputModalities: [String] { raw["input_modalities"]?.stringArray ?? [] }
+  public var outputModalities: [String] { raw["output_modalities"]?.stringArray ?? [] }
+  public var supportsZeroDataRetention: Bool? { raw["supports_zero_data_retention"]?.boolValue }
+  public var pricesPerMillionUUsd: [String: String] { raw["prices_per_million_uusd"]?.stringMap ?? [:] }
+  public var currency: String? { raw["currency"]?.stringValue }
+  public var pricingVersion: Int? { raw["pricing_version"]?.intValue }
+  public var pricingPolicy: String? { raw["pricing_policy"]?.stringValue }
+  public var markupBps: Int? { raw["markup_bps"]?.intValue }
+  public var referenceBasis: String? { raw["reference_basis"]?.stringValue }
+  public var referencePricesPerMillionUUsd: [String: String] { raw["reference_prices_per_million_uusd"]?.stringMap ?? [:] }
+  public var retailPricesPerMillionUUsd: [String: String] { raw["retail_prices_per_million_uusd"]?.stringMap ?? [:] }
+  public var referenceFetchedAt: String? { raw["reference_fetched_at"]?.stringValue }
+  public var priceLockedAtRequest: Bool? { raw["price_locked_at_request"]?.boolValue }
+  public var validUntil: String? { raw["valid_until"]?.stringValue }
+  public var effectiveFrom: String? { raw["effective_from"]?.stringValue }
+  public var expirationDate: String? { raw["expiration_date"]?.stringValue }
+  public var stopSellingAt: String? { raw["stop_selling_at"]?.stringValue }
+  public var availability: ModelAvailability? {
+    guard let a = raw["availability"], let status = a["status"]?.stringValue else { return nil }
+    return ModelAvailability(status: status, reason: a["reason"]?.stringValue, checkedAt: a["checked_at"]?.stringValue)
+  }
+}
+
+public struct TranscriptionInfo: Sendable, Equatable {
+  public let raw: JSONValue
+  public var audioFormats: [String] { raw["audio_formats"]?.arrayValue?.compactMap { $0.stringValue } ?? [] }
+  public var responseFormats: [String] { raw["response_formats"]?.arrayValue?.compactMap { $0.stringValue } ?? [] }
+  public var timestampGranularities: [String] { raw["timestamp_granularities"]?.arrayValue?.compactMap { $0.stringValue } ?? [] }
+  public var diarize: Bool { raw["diarize"]?.boolValue == true }
+  public var defaultLanguage: String? { raw["default_language"]?.stringValue }
+  public var promptAllowed: Bool? { raw["prompt_allowed"]?.boolValue }
+  public var maximumKeyterms: Int { raw["maximum_keyterms"]?.intValue ?? 0 }
+  public var maximumKeytermCharacters: Int { raw["maximum_keyterm_characters"]?.intValue ?? 0 }
+  public var maximumAudioBytes: Int? { raw["maximum_audio_bytes"]?.intValue }
+  public var maximumAudioSeconds: Int? { raw["maximum_audio_seconds"]?.intValue }
+}
+
 extension ModelInfo {
+  public var audioTranscription: TranscriptionInfo? {
+    guard let value = raw["aipay"]?["audio_transcription"], value.objectValue != nil else { return nil }
+    return TranscriptionInfo(raw: value)
+  }
+
+  public var chatImageOutput: ChatImageOutputInfo? {
+    guard let value = raw["aipay"]?["chat_image_output"], value.objectValue != nil else { return nil }
+    return ChatImageOutputInfo(raw: value)
+  }
+
+  public var imagePricing: ImageEndpointPricing? {
+    guard let value = raw["aipay"]?["image_pricing"], value.objectValue != nil else { return nil }
+    return ImageEndpointPricing(raw: value)
+  }
+
   public var imageGeneration: ImageGenerationInfo? {
     guard let value = raw["aipay"]?["image_generation"], value.objectValue != nil else { return nil }
     return ImageGenerationInfo(raw: value)
