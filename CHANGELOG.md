@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.23.0
+
+- Use `size` for pixel dimensions on models that list `pixel_size`. Request a supported `quality` and choose JPEG or WebP to use compression where offered.
+- Check `imageGeneration.pixelSize` and `imageGeneration.qualityFallback` before generation. Read `aipay.imagePricing` for automatic selections and billing details. Existing per-image requests still work.
+
 ## 0.22.0
 
 - Send reference images through `inputReferences` with `images.generate`. Read resolution, format and reference limits from the model catalog. Support size, background, seed and strict handling of unsupported preferences.
@@ -29,6 +34,7 @@ No separate release. Included in 0.19.0.
 
 ## 0.17.0
 
+- Breaking for exhaustive switches: handle the new `ChatContentPart.storedFile` case.
 - Add `uploadFile`, `listFiles`, `getFile`, `fileUsage`, `deleteFile`, `ModelInfo.fileIdInput` and `ChatContentPart.storedFile`. File storage requires a separate grant. Use a stored PDF even when its page count is unknown. The model reports the same input reserve policy as a direct attachment.
 
 ## 0.16.0
@@ -53,6 +59,7 @@ No separate release. Included in 0.17.0.
 > No separate release. These changes are included in the next published version.
 
 - Select a PDF engine in Chat and Responses, read per-page OCR pricing and keep complete file annotations for Chat follow-ups. Distinguish files from URL citations on ordinary and streamed replies.
+- Breaking for exhaustive switches: handle the new `ChatContentPart.promptCacheBreakpoint` case.
 - Add request-level `cache_control` and `prompt_cache_options` for Chat, explicit text
   prefix markers and model capabilities for each control.
 

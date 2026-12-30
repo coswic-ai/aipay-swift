@@ -335,8 +335,43 @@ public struct ImageEditDetail: Sendable, CustomStringConvertible {
   }
 }
 
+/// Limits for explicit WIDTHxHEIGHT values. A resolution tier uses a separate menu.
+public struct ImagePixelSize: Sendable, Equatable {
+  public let raw: JSONValue
+  public var multiple: Int? { raw["multiple"]?.intValue }
+  public var maximumSide: Int? { raw["maximum_side"]?.intValue }
+  public var maximumAspectRatio: Int? { raw["maximum_aspect_ratio"]?.intValue }
+  public var minimumPixels: Int? { raw["minimum_pixels"]?.intValue }
+  public var maximumPixels: Int? { raw["maximum_pixels"]?.intValue }
+  public var defaultOutputFormat: String? { raw["default_output_format"]?.stringValue }
+  public func maximumImagesAtAutomaticSize(format: String) -> Int? {
+    raw["automatic_size_maximum_images_by_format"]?[format]?.intValue
+  }
+}
+
 public struct ImageGenerationInfo: Sendable, Equatable {
   public let raw: JSONValue
+  public var billing: String? { raw["billing"]?.stringValue }
+  public var referenceBilling: String? { raw["reference_billing"]?.stringValue }
+  public var reservedTokensPerReference: Int? { raw["reserved_tokens_per_reference"]?.intValue }
+  public var reservedPromptOverheadTokens: Int? { raw["reserved_prompt_overhead_tokens"]?.intValue }
+  public var reservedTextTokens: Int? { raw["reserved_text_tokens"]?.intValue }
+  public var autoOutputTokensReservedPerImage: Int? { raw["auto_output_tokens_reserved_per_image"]?.intValue }
+  public var supportsOutputCompression: Bool? { raw["output_compression"]?.boolValue }
+  public var qualities: [String] { raw["qualities"]?.stringArray ?? [] }
+  public var qualityFallback: [String] { raw["quality_fallback"]?.stringArray ?? [] }
+  public var pixelSize: ImagePixelSize? {
+    guard let value = raw["pixel_size"], value.objectValue != nil else { return nil }
+    return ImagePixelSize(raw: value)
+  }
+
+  /// Nil selects a fixed-size offer with no resolution parameter.
+  public func outputTokensPerImage(at resolution: String? = nil) -> Int? {
+    raw["output_tokens_per_image"]?.arrayValue?.first {
+      $0["resolution"]?.stringValue == resolution
+    }?["tokens"]?.intValue
+  }
+
   public var maximumImages: Int? { raw["maximum_images"]?.intValue }
   public var maxReferenceImages: Int? { raw["max_reference_images"]?.intValue }
   public var minimumReferenceSidePixels: Int? { raw["minimum_reference_side_pixels"]?.intValue }

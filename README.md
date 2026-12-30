@@ -116,7 +116,7 @@ for try await event in stream {
 
 ### Reasoning and media requests (0.2.0)
 
-For models with `aipay.image_generation.maximum_image_bytes` above 4 MiB, use Swift 0.4.0 or later for `images.generate`. A single image can use the entire 12 MiB decoded limit. A shorter response bills only delivered images. Save both request keys before retrying a lost response.
+For models with `aipay.image_generation.maximum_image_bytes` above 4 MiB, use Swift 0.4.0 or later for `images.generate`. A single image can use the entire 12 MiB decoded limit. Check `aipay.image_generation.billing`. The `image_count` plan charges for complete images delivered. The `tokens` plan charges for measured usage. A response with no usable image costs you nothing. Save both request keys before retrying a lost response.
 
 ### Edit an image
 
@@ -131,7 +131,9 @@ let image = try await client.images.generate(
 
 Use public HTTPS links for multiple or large images. Providers can fetch the URLs. Keep secrets out of them. Inline JPEG, PNG, GIF and WebP images must be static, at most 10 MiB decoded each and within the selected model’s pixel limits. Convert HEIC to JPEG first. Stay within 14 MiB total and 128 KiB excluding embedded images and encrypted edit data. The service ignores `image_edit_details` and cannot resume an encrypted edit.
 
-Omit `size` and `resolution` to use the model’s default dimensions. Choose a listed tier such as `1K` for `size` or `resolution`, and use `aspect_ratio` for the shape. Check `resolution_limits` for the output format and count. Image generation does not support streaming. Only set `size`, `background` or `seed` when offered. A seed of zero works. Output is always inline `b64_json`. Check `aipay.ignored_parameters` for unsupported preferences and use `provider.require_parameters` for strict handling. For a capacity 429, respect `Retry-After`. To recover images within 15 minutes of settlement, use the same payload, Idempotency-Key and Replay-Key. The SDK automatically generates both request keys for images. To supply your own recovery key, pass `replayKey` on the first request. Keep both keys from the response or request error private. A direct HTTP request without a Replay-Key stores no images. After 15 minutes only the receipt remains.
+Allow up to 180 seconds for image generation. If the service cannot deliver a verified image, HTTP 502 with `image_not_delivered`, `image_unverifiable` or `image_response_too_large` releases the hold with no charge. After a disconnect, check the receipt before starting a new request. With `basis=invoice` the total is verified but the token breakdown can be incomplete. A reference token is reserved only once. At US$8 per million reference tokens, one GPT Image 2 output with automatic size, high quality, a 32-byte prompt and no app fee fits about 8 references under US$0.50. Check the current model limits. For automatic size send `auto` or omit the size. With no requested format a large image can use JPEG or, for transparency, WebP. Check the response media type.
+
+Read `aipay.image_generation.billing` and the [size and price guide](https://ai-pay.coswic.ai/docs?lang=en#image-pricing). With `pixel_size`, use `size` such as `1024x1024`, omit `resolution` and select `quality` from `qualities`. On tiered models, select `resolution` or check `default_resolution`, `aspect_ratio` and `resolution_limits`. Only use `output_compression` with supported JPEG or WebP output. With `billing=tokens`, check `aipay.usage` and `aipay.image_pricing` for billed units and automatic choices. Never estimate this charge by multiplying a price by `image_count`. Image generation does not support streaming. Only set `size`, `background` or `seed` when offered. A seed of zero works. Output is always inline `b64_json`. Check `aipay.ignored_parameters` for unsupported preferences and use `provider.require_parameters` for strict handling. For a capacity 429, respect `Retry-After`. To recover images within 15 minutes of settlement, use the same payload, Idempotency-Key and Replay-Key. The SDK automatically generates both request keys for images. To supply your own recovery key, pass `replayKey` on the first request. Keep both keys from the response or request error private. A direct HTTP request without a Replay-Key stores no images. After 15 minutes only the receipt remains.
 
 If an older SDK fails to display a generated image because it exceeds 4 MiB, AI Pay has already charged for the image and keeps it encrypted for 15 minutes. Within 15 minutes of settlement, upgrade and resend the same request with the original Idempotency-Key and Replay-Key to retrieve it without another charge; after that only the receipt is returned.
 
@@ -499,6 +501,11 @@ an available `aipay.operation=batch` model from `GET /v1/models`. Check
 `aipay.batch` for supported fields, per-item input and output limits and
 `price_tiers_per_request`. Each item uses its own input length including
 cached tokens. Check the posted rates instead of halving the chat price.
+
+When `aipay.availability.reason` is `batch_chat_seller_changed`, the
+provider has no active chat model. Choose another available batch model.
+The API refuses new submissions with HTTP 503 before reserving funds.
+You can still check existing batches and download their results.
 
 **Before submitting**, get the user's consent to the cost and storage.
 Read `aipay.batch.reservation`. The hold uses each item's estimated input
@@ -998,3 +1005,17 @@ Ask before sharing the input with another model. Check the price, input limits a
 If a model is down, busy, rejects your input or lacks a required feature, AI Pay tries the next model. After sending a request it can switch only when it confirms a refusal and releases the entire hold. It stops on timeout, an unknown result, cancellation, insufficient balance, a spending limit, missing permissions or an answer already in progress. An outage during web search, paid OCR, separately metered PDF input or audio input may still incur costs, so AI Pay stops. A per-request limit returns HTTP 422. The SDK keeps your limits on list requests. The entire list shares up to 300 seconds.
 
 Check `aipay.model` for the actual model and `aipay.attempts` for the ordered results. A `skipped` model was never sent the request. A `released` attempt cost zero. Each includes a public `reason`, such as `context_length_exceeded` or `model_rejected_request`. The `succeeded` entry identifies the model billed at its own price. Streams return the same summary on the receipt. If the model refuses an attachment before execution, a fallback can take over after release. On a final `400` with `retryable=false` and `charged=false`, remove the attachment or choose another model before sending a new request. If the connection drops, keep the complete body, order, `Idempotency-Key` and any `Replay-Key` unchanged for recovery. Reordering is a new request.
+
+## Choose image size and check the charge (Swift 0.23.0)
+
+Use `pixelSize` and `qualities` to check support first. Pick an available model offering this pixel size, quality, WebP and compression. This requests one paid image.
+
+```swift
+let image = try await client.images.generate(
+  model: imageId, prompt: "A blue boat", outputFormat: "webp",
+  size: "1024x1024", quality: "high", outputCompression: 80
+)
+let choice = image.aipay.imagePricing
+```
+
+Check `imagePricing` on the receipt. `qualitySelectedByAIPay` and `resolutionSelectedByAIPay` identify automatic choices. An explicit quality never decreases. With `basis=invoice`, some or all token counts may be unavailable. Use the billed total. Do not add `unallocatedPromptTokens` again.

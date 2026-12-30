@@ -14,6 +14,10 @@ public struct ModelAttempt: Sendable, Equatable {
 /// Names are the API's field names in lowerCamelCase, with `_uusd` written `UUsd` as in the TypeScript
 /// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
 public struct AIPayReceipt: Sendable, Equatable {
+  public var imagePricing: ImagePricing? {
+    guard let value = raw["image_pricing"], value.objectValue != nil else { return nil }
+    return ImagePricing(raw: value)
+  }
   public var model: String? { raw["model"]?.stringValue }
   /// Missing counts are unreported. Paid search uses a separate line.
   public var toolCallsExecuted: Int? { raw["server_tools"]?["tool_calls_executed"]?.intValue }
@@ -174,4 +178,17 @@ public struct AIPayReceipt: Sendable, Equatable {
     }
     raw = json
   }
+}
+
+/// Options billed on a token-priced image. An invoice can include unsplit input.
+public struct ImagePricing: Sendable, Equatable {
+  public let raw: JSONValue
+  public var basis: String? { raw["basis"]?.stringValue }
+  public var requestedImages: Int? { raw["requested_images"]?.intValue }
+  public var unallocatedPromptTokens: Int? { raw["unallocated_prompt_tokens"]?.intValue }
+  public var size: String? { raw["size"]?.stringValue }
+  public var quality: String? { raw["quality"]?.stringValue }
+  public var qualitySelectedByAIPay: Bool? { raw["quality_selected_by_aipay"]?.boolValue }
+  public var resolution: String? { raw["resolution"]?.stringValue }
+  public var resolutionSelectedByAIPay: Bool? { raw["resolution_selected_by_aipay"]?.boolValue }
 }

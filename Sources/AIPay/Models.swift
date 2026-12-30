@@ -4,7 +4,7 @@ import Foundation
 public struct ModelAvailability: Sendable, Equatable {
   /// `available` or `unavailable`.
   public let status: String
-  /// Why it is unavailable (`pricing_stale`, `model_price_unavailable`, `pricing_unverified`, …).
+  /// Why it is unavailable (`pricing_stale`, `model_price_unavailable`, `pricing_unverified`, `batch_chat_seller_changed`, …).
   public let reason: String?
   public let checkedAt: String?
 

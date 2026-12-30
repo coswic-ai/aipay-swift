@@ -235,6 +235,37 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(result.data.first?.mediaType, "image/gif")
   }
 
+  func testImagePixelOptionsAndBilledSelection() async throws {
+    let receipt = String(receiptJSON.dropLast()) + #","image_pricing":{"requested_images":1,"basis":"invoice","unallocated_prompt_tokens":613,"size":"1024x1024","quality":"high","quality_selected_by_aipay":false}}"#
+    let transport = MockTransport([{
+      jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"AQI=","media_type":"image/png"}],"aipay":\#(receipt)}"#)
+    }])
+    let result = try await makeClient(transport).images.generate(
+      model: "i", prompt: "sky", outputFormat: "webp", size: "1024x1024",
+      quality: "high", outputCompression: 0
+    )
+    XCTAssertEqual(transport.requests.count, 1)
+    let expected = #"{"model":"i","prompt":"sky","size":"1024x1024","quality":"high","output_format":"webp","output_compression":0}"#
+    XCTAssertEqual(transport.requests.first?.json, try JSONDecoder().decode(JSONValue.self, from: Data(expected.utf8)))
+    let billed = try XCTUnwrap(result.aipay.imagePricing)
+    XCTAssertEqual(billed.basis, "invoice")
+    XCTAssertEqual(billed.unallocatedPromptTokens, 613)
+    XCTAssertEqual(billed.qualitySelectedByAIPay, false)
+    XCTAssertEqual(billed.size, "1024x1024")
+    let options = #"{"billing":"tokens","qualities":["low","medium","high"],"quality_fallback":["high","medium","low"],"output_compression":true,"pixel_size":{"multiple":16,"automatic_size_maximum_images_by_format":{"webp":3}}}"#
+    let menu = ImageGenerationInfo(raw: try JSONDecoder().decode(JSONValue.self, from: Data(options.utf8)))
+    XCTAssertEqual(menu.billing, "tokens")
+    XCTAssertEqual(menu.qualityFallback, ["high", "medium", "low"])
+    XCTAssertEqual(menu.pixelSize?.multiple, 16)
+    XCTAssertEqual(menu.pixelSize?.maximumImagesAtAutomaticSize(format: "webp"), 3)
+    XCTAssertEqual(menu.supportsOutputCompression, true)
+    let tiers = #"{"billing":"tokens","output_tokens_per_image":[{"resolution":"1K","tokens":1120},{"resolution":"2K","tokens":1120}]}"#
+    let fixed = ImageGenerationInfo(raw: try JSONDecoder().decode(JSONValue.self, from: Data(tiers.utf8)))
+    XCTAssertEqual(fixed.outputTokensPerImage(at: "2K"), 1120)
+    XCTAssertNil(fixed.outputTokensPerImage(at: "4K"))
+    XCTAssertNil(fixed.pixelSize)
+  }
+
   func testEditImageEncodesAllParametersAndReadsDeliveryLimits() async throws {
     let transport = MockTransport([{
       jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"AQI=","media_type":"image/png"}],"aipay":\#(receiptJSON)}"#)
