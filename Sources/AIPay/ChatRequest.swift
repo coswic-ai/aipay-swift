@@ -12,6 +12,8 @@ public enum ChatRole: String, Sendable, Codable, Equatable {
 /// A value from an open set (formats, details): the known ones are static members, and any other
 /// string the server starts accepting can still be sent.
 public struct ChatOpenValue: RawRepresentable, Sendable, Hashable, Codable, ExpressibleByStringLiteral {
+  /// Only for models with originalImageLimits. May use more input tokens than high.
+  public static let original = ChatOpenValue(rawValue: "original")
   public let rawValue: String
   public init(rawValue: String) { self.rawValue = rawValue }
   public init(stringLiteral value: String) { self.rawValue = value }
@@ -153,6 +155,13 @@ public struct ChatTool: Sendable, Equatable, Encodable {
     /// JSON Schema of the arguments.
     public var parameters: JSONValue?
     public var strict: Bool?
+    /// Leave find_tools or a similar client search function visible.
+    public var deferLoading: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+      case name, description, parameters, strict
+      case deferLoading = "defer_loading"
+    }
 
     public init(name: String, description: String? = nil, parameters: JSONValue? = nil, strict: Bool? = nil) {
       self.name = name
@@ -164,10 +173,26 @@ public struct ChatTool: Sendable, Equatable, Encodable {
 
   public var type: String
   public var function: Function
+  /// Alias of function.deferLoading. Omit it when using the function field.
+  public var deferLoading: Bool?
+
+  private enum CodingKeys: String, CodingKey {
+    case type, function
+    case deferLoading = "defer_loading"
+  }
 
   public init(function: Function) {
     self.type = "function"
     self.function = function
+  }
+
+  public static func function(
+    name: String, description: String? = nil, parameters: JSONValue? = nil, strict: Bool? = nil,
+    deferLoading: Bool
+  ) -> ChatTool {
+    var tool = function(name: name, description: description, parameters: parameters, strict: strict)
+    tool.function.deferLoading = deferLoading
+    return tool
   }
 
   public static func function(
@@ -674,6 +699,8 @@ public struct ChatParams: Sendable, Equatable {
   public var promptCacheOptions: PromptCacheOptions?
   public var promptCacheKey: String?
   public var sessionId: String?
+  /// Optional evidence of the previous segment's metered window.
+  public var continuationReceipt: String?
   public var trace: [String: JSONValue]?
   public var safetyIdentifier: String?
   public var prediction: PredictionOptions?
@@ -728,8 +755,36 @@ extension ChatParams: CustomStringConvertible, CustomDebugStringConvertible, Cus
   }
 }
 
+/// An approximate location the user has agreed to share with native search.
+public struct WebSearchLocation: Sendable, Equatable, Encodable {
+  public var city: String?
+  public var country: String?
+  public var region: String?
+  public var timezone: String?
+
+  public init(city: String? = nil, country: String? = nil, region: String? = nil, timezone: String? = nil) {
+    self.city = city
+    self.country = country
+    self.region = region
+    self.timezone = timezone
+  }
+
+  /// Also usable in a Responses web_search tool.
+  public var json: JSONValue {
+    var value: [String: JSONValue] = ["type": "approximate"]
+    value["city"] = city.map(JSONValue.string)
+    value["country"] = country.map(JSONValue.string)
+    value["region"] = region.map(JSONValue.string)
+    value["timezone"] = timezone.map(JSONValue.string)
+    return .object(value)
+  }
+
+  public func encode(to encoder: any Encoder) throws { try json.encode(to: encoder) }
+}
+
 /// Web search. Check webSearchEngines before choosing Exa. Defaults to one use.
 public struct WebSearchOptions: Sendable, Equatable, Encodable {
+  public var userLocation: WebSearchLocation?
   /// Omit or set to false. Uncapped searches are rejected before a hold.
   public var allowUncappedNative: Bool?
   public var engine: String?
@@ -771,6 +826,14 @@ public struct WebSearchOptions: Sendable, Equatable, Encodable {
     self.excludeDomains = excludeDomains
   }
 
+  public init(engine: String? = nil, maxUses: Int? = nil,
+              allowedDomains: [String]? = nil, excludedDomains: [String]? = nil,
+              userLocation: WebSearchLocation) {
+    self.init(engine: engine, maxUses: maxUses, allowedDomains: allowedDomains,
+              excludedDomains: excludedDomains)
+    self.userLocation = userLocation
+  }
+
   private enum CodingKeys: String, CodingKey {
     case engine, mode
     case maxUses = "max_uses"
@@ -783,6 +846,7 @@ public struct WebSearchOptions: Sendable, Equatable, Encodable {
     case searchContextSize = "search_context_size"
     case includeDomains = "include_domains"
     case excludeDomains = "exclude_domains"
+    case userLocation = "user_location"
   }
 }
 
@@ -792,6 +856,7 @@ private struct WebSearchTool: Encodable {
 }
 
 public struct WebSearchPlugin: Sendable, Equatable, Encodable {
+  public var userLocation: WebSearchLocation?
   public let id = "web"
   public var engine: String?
   public var mode: String?
@@ -810,12 +875,20 @@ public struct WebSearchPlugin: Sendable, Equatable, Encodable {
     self.excludeDomains = excludeDomains
   }
 
+  public init(engine: String? = nil, maxUses: Int? = nil,
+              includeDomains: [String]? = nil, excludeDomains: [String]? = nil,
+              userLocation: WebSearchLocation) {
+    self.init(engine: engine, maxUses: maxUses, includeDomains: includeDomains, excludeDomains: excludeDomains)
+    self.userLocation = userLocation
+  }
+
   private enum CodingKeys: String, CodingKey {
     case id, engine, mode
     case maxUses = "max_uses"
     case maxResults = "max_results"
     case includeDomains = "include_domains"
     case excludeDomains = "exclude_domains"
+    case userLocation = "user_location"
   }
 }
 
@@ -852,6 +925,7 @@ struct ChatRequestBody: Encodable {
     case promptCacheOptions = "prompt_cache_options"
     case promptCacheKey = "prompt_cache_key"
     case sessionId = "session_id"
+    case continuationReceipt = "continuation_receipt"
     case trace
     case safetyIdentifier = "safety_identifier"
     case prediction
@@ -928,6 +1002,7 @@ struct ChatRequestBody: Encodable {
     try c.encodeIfPresent(params.promptCacheOptions, forKey: .promptCacheOptions)
     try c.encodeIfPresent(params.promptCacheKey, forKey: .promptCacheKey)
     try c.encodeIfPresent(params.sessionId, forKey: .sessionId)
+    try c.encodeIfPresent(params.continuationReceipt, forKey: .continuationReceipt)
     try c.encodeIfPresent(params.trace, forKey: .trace)
     try c.encodeIfPresent(params.safetyIdentifier, forKey: .safetyIdentifier)
     try c.encodeIfPresent(params.prediction, forKey: .prediction)

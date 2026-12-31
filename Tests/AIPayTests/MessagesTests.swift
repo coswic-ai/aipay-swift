@@ -33,6 +33,83 @@ private func params() -> MessagesParams {
 }
 
 final class MessagesTests: XCTestCase {
+  func testInlineSystemHistory() async throws {
+    let catalog = JSONValue.parse(Data(#"{"messages_api":{"system_messages":{"forwarding":"provider_dependent","clear_at":["never","next_user_message"],"effort":["low","high"]}}}"#.utf8))
+    let caps = try XCTUnwrap(ModelCapabilities(json: catalog))
+    XCTAssertEqual(caps.messagesSystemForwarding, "provider_dependent")
+    XCTAssertEqual(caps.messagesSystemClearAt, ["never", "next_user_message"])
+    XCTAssertEqual(caps.messagesSystemEfforts, ["low", "high"])
+    XCTAssertNil(ModelCapabilities(json: [:])?.messagesSystemEfforts)
+    let http = MockTransport([{ jsonResponse(200, original) }])
+    let history = try XCTUnwrap(JSONValue.parse(Data(#"[{"role":"user","content":"first"},{"role":"system","content":"trusted reminder","clear_at":"next_user_message"},{"role":"assistant","content":"ok"},{"role":"user","content":"then"},{"role":"system","content":"","output_config":{"effort":"low"}}]"#.utf8)))
+    var ask = MessagesParams(model: "vendor/model", messages: try XCTUnwrap(history.arrayValue), maxTokens: 64)
+    ask.outputConfig = ["effort": "high"]
+    _ = try await makeClient(http).messages.create(ask)
+    let body = try XCTUnwrap(http.requests.first?.body.flatMap(JSONValue.parse))
+    XCTAssertEqual(body["messages"], history)
+    XCTAssertEqual(body["output_config"], ask.outputConfig)
+  }
+
+  func testMixedCacheWrites() async throws {
+    let catalog = JSONValue.parse(Data(#"{"messages_api":{"mixed_cache_control":true}}"#.utf8))
+    XCTAssertTrue(try XCTUnwrap(ModelCapabilities(json: catalog)).supportsMixedMessagesCache)
+    XCTAssertFalse(try XCTUnwrap(ModelCapabilities(json: [:])).supportsMixedMessagesCache)
+    let writes = #"{"input_tokens":3,"output_tokens":5,"cache_creation_input_tokens":50,"cache_read_input_tokens":11,"cache_creation":{"ephemeral_5m_input_tokens":20,"ephemeral_1h_input_tokens":30}}"#
+    let http = MockTransport([{ jsonResponse(200, original.replacingOccurrences(of: counts, with: writes)) }])
+    var ask = MessagesParams(model: "vendor/model", messages: params().messages, maxTokens: 128)
+    ask.system = [["type": "text", "text": "Policy", "cache_control": ["type": "ephemeral", "ttl": "1h"]]]
+    ask.cacheControl = ["type": "ephemeral", "ttl": "5m"]
+    let result = try await makeClient(http).messages.create(ask)
+    let body = try XCTUnwrap(http.requests.first?.body.flatMap(JSONValue.parse))
+    XCTAssertEqual(body["system"], ask.system)
+    XCTAssertEqual(body["cache_control"], ask.cacheControl)
+    XCTAssertEqual(result.usage?.cacheCreationInputTokens, 50)
+    XCTAssertEqual(result.usage?.cacheCreation5mInputTokens, 20)
+    XCTAssertEqual(result.usage?.cacheCreation1hInputTokens, 30)
+  }
+
+  func testReviewClientToolsAndDecline() async throws {
+    let catalog = JSONValue.parse(Data(#"{"messages_api":{"client_tools":{"types":["bash","text_editor_20250124"],"bash_engines":["auto","native"]}}}"#.utf8))
+    let caps = try XCTUnwrap(ModelCapabilities(json: catalog))
+    XCTAssertEqual(caps.messagesClientToolTypes, ["bash", "text_editor_20250124"])
+    XCTAssertEqual(caps.messagesBashEngines, ["auto", "native"])
+    XCTAssertNil(ModelCapabilities(json: [:])?.messagesClientToolTypes)
+    let blocks = #"[{"type":"tool_use","id":"c1","name":"bash","input":{"command":"example only"}}]"#
+    let reply = #"{"type":"message","model":"vendor/model","id":"msg_1","role":"assistant","content":\#(blocks),"stop_reason":"tool_use","stop_sequence":null,"usage":\#(counts),"aipay":\#(bill)}"#
+    let http = MockTransport([{ jsonResponse(200, reply) }, { jsonResponse(200, original) }])
+    let api = makeClient(http).messages
+    var ask = MessagesParams(model: "vendor/model", messages: params().messages, maxTokens: 128)
+    ask.tools = [MessagesClientTools.bash(engine: "native"), MessagesClientTools.textEditor()]
+    let answer = try await api.create(ask)
+    XCTAssertEqual(http.requests.count, 1)
+    let proposals = try XCTUnwrap(answer.content)
+    let declined = MessagesClientTools.decline(toolUseId: try XCTUnwrap(proposals.first?["id"]?.stringValue))
+    ask.messages.append(["role": "assistant", "content": .array(proposals)])
+    ask.messages.append(["role": "user", "content": .array([declined])])
+    _ = try await api.create(ask)
+    let body = try XCTUnwrap(http.requests.last?.body.flatMap(JSONValue.parse))
+    XCTAssertEqual(body["tools"], [["type": "bash", "parameters": ["engine": "native"]],
+                                   ["type": "text_editor_20250124", "name": "str_replace_editor"]])
+    XCTAssertEqual(body["messages"], .array(ask.messages))
+    XCTAssertEqual(declined["tool_use_id"], "c1")
+    XCTAssertEqual(declined["is_error"], true)
+    XCTAssertEqual(MessagesClientTools.bash(), ["type": "bash"])
+    XCTAssertEqual(MessagesClientTools.bash20250124(), ["type": "bash_20250124", "name": "bash"])
+  }
+
+  func testDeferredToolUsage() async throws {
+    let reply = original.replacingOccurrences(of: #""usage":{"#, with:
+      #""usage":{"deferred_tools_details":{"turns":2,"prompt_tokens":43,"completion_tokens":17,"total_tokens":60},"#)
+    let http = MockTransport([{ jsonResponse(200, reply) }])
+    let value = try await makeClient(http, options: .init()).messages.create(params())
+    XCTAssertEqual(value.usage?.cacheReadInputTokens, 11)
+    let details = try XCTUnwrap(value.usage?.deferredToolsDetails)
+    XCTAssertEqual(details.turns, 2)
+    XCTAssertEqual(details.promptTokens, 43)
+    XCTAssertEqual(details.completionTokens, 17)
+    XCTAssertEqual(details.totalTokens, 60)
+  }
+
   func testOrderedMessagesAndAnthropicFallbacks() async throws {
     let selected = start.replacingOccurrences(of: #""type":"message","usage""#, with: #""type":"message","model":"vendor/model","usage""#)
     let http = MockTransport([
@@ -126,7 +203,7 @@ final class MessagesTests: XCTestCase {
     let tools: [JSONValue] = [
       MessagesWebSearch.v20250305.tool(maxUses: 5, allowedDomains: ["example.org"]),
       MessagesWebSearch.v20260209.tool(blockedDomains: ["example.org"]),
-      MessagesWebSearch.v20260318.tool(),
+      MessagesWebSearch.v20260318.tool(userLocation: .init(city: "Taipei")),
       ["type": "web_search", "max_uses": 2],
       ["type": "openrouter:web_search", "parameters": ["engine": "exa"]],
     ]
@@ -136,6 +213,7 @@ final class MessagesTests: XCTestCase {
     XCTAssertEqual(tools[0]["allowed_domains"], ["example.org"])
     XCTAssertEqual(tools[1]["blocked_domains"], ["example.org"])
     XCTAssertNil(tools[2]["parameters"])
+    XCTAssertEqual(tools[2]["user_location"], ["type": "approximate", "city": "Taipei"])
     let history = try XCTUnwrap(JSONValue.parse(Data(blocks.utf8)))
     for tool in tools {
       let http = MockTransport([{ jsonResponse(200, reply) }])

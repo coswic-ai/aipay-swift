@@ -176,6 +176,7 @@ final class ClientTests: XCTestCase {
         .user([
           .text("What is in this picture?"),
           .imageURL("data:image/png;base64,AAAA", detail: "low"),
+          .imageURL("data:image/png;base64,AAAA", detail: .original),
           .inputAudio(data: "UklGRg==", format: "wav"),
           .inputAudio(data: "GkXfow==", format: "webm"),
           .videoURL("data:video/quicktime;base64,AAAAEGZ0eXBxdCAgAAAAAA=="),
@@ -193,6 +194,7 @@ final class ClientTests: XCTestCase {
       [
         ["type": "text", "text": "What is in this picture?"],
         ["type": "image_url", "image_url": ["url": "data:image/png;base64,AAAA", "detail": "low"]],
+        ["type": "image_url", "image_url": ["url": "data:image/png;base64,AAAA", "detail": "original"]],
         ["type": "input_audio", "input_audio": ["data": "UklGRg==", "format": "wav"]],
         ["type": "input_audio", "input_audio": ["data": "GkXfow==", "format": "webm"]],
         ["type": "video_url", "video_url": ["url": "data:video/quicktime;base64,AAAAEGZ0eXBxdCAgAAAAAA=="]],
@@ -250,10 +252,17 @@ final class ClientTests: XCTestCase {
   func testServiceOverloadedHonorsRetryAfter() async throws {
     let sleeps = SleepRecorder()
     let transport = MockTransport([
-      { errorResponse(503, "service_overloaded", details: #"{"retryable":true}"#, headers: ["Retry-After": "2"]) },
+      { errorResponse(503, "service_overloaded", details: #"{"reason":"request_capacity","retryable":true}"#, headers: ["Retry-After": "2"]) },
       { jsonResponse(200, completionJSON) },
     ])
-    _ = try await makeClient(transport, sleeps: sleeps).chat.completions.create(basicParams)
+    var params = basicParams
+    params.replayKey = generateReplayKey()
+    _ = try await makeClient(transport, sleeps: sleeps).chat.completions.create(params)
+    let key = try XCTUnwrap(transport.requests.first?.header("Idempotency-Key"))
+    for request in transport.requests {
+      XCTAssertEqual(request.header("Idempotency-Key"), key)
+      XCTAssertEqual(request.header("Replay-Key"), params.replayKey)
+    }
     XCTAssertEqual(transport.requests.count, 2)
     XCTAssertEqual(sleeps.milliseconds, [2000])
   }
@@ -676,6 +685,36 @@ final class ClientTests: XCTestCase {
     XCTAssertEqual(receipt.audioInputPricing?.cacheUsdPerMillionTokens, "0.3")
     XCTAssertEqual(receipt.audioInputItemized, false)
     XCTAssertNil(AIPayReceipt(json: [:]).audioInputItemized)
+  }
+
+  func testLongDecodeReceiptAndCumulativeLimits() throws {
+    let decoder = JSONDecoder()
+    let raw = try decoder.decode(JSONValue.self, from: Data(#"{"long_decode":{"max_total_output_tokens":943718,"max_output_tokens_per_request":65536,"resume_input_reservation_tokens":1048576,"continuation_id":"gemini-continuation","billed_per_request":true}}"#.utf8))
+    let caps = try XCTUnwrap(ModelCapabilities(json: raw))
+    XCTAssertEqual(caps.maxTotalOutputTokens, 943718)
+    XCTAssertEqual(caps.maxOutputTokensPerRequest, 65536)
+    XCTAssertEqual(caps.resumeInputReservationTokens, 1048576)
+    XCTAssertEqual(caps.continuationId, "gemini-continuation")
+    XCTAssertEqual(caps.billedPerRequest, true)
+    XCTAssertNil(ModelCapabilities(json: [:])?.maxTotalOutputTokens)
+    let receipt = AIPayReceipt(json: ["continuation_receipt":"opaque-previous-receipt"])
+    XCTAssertNil(AIPayReceipt(json: [:]).continuationReceipt)
+    let proof = try XCTUnwrap(receipt.continuationReceipt)
+    XCTAssertEqual(proof, "opaque-previous-receipt")
+    var chat = ChatParams(model: "test/model", messages: [.user("Hi")], maxTokens: 64)
+    var messages = MessagesParams(model: "test/model", messages: [["role":"user", "content":"Hi"]], maxTokens: 64)
+    var responses = ResponsesParams(model: "test/model", input: "Hi", maxOutputTokens: 64)
+    chat.continuationReceipt = proof
+    messages.continuationReceipt = proof
+    responses.continuationReceipt = proof
+    for stream in [false, true] {
+      let body = try JSONEncoder().encode(ChatRequestBody(params: chat, stream: stream))
+      for data in [body, try messages.body(stream: stream), try responses.body(stream: stream)] {
+        let wire = try decoder.decode(JSONValue.self, from: data)
+        XCTAssertEqual(wire["continuation_receipt"]?.stringValue, proof)
+        XCTAssertNil(wire["continuationReceipt"])
+      }
+    }
   }
 
   func testPriorityPreferencesRatesAndMissingLabel() throws {

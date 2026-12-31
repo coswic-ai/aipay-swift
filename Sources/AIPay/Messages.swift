@@ -8,6 +8,31 @@ public struct MessagesFallback: Sendable, Equatable {
   fileprivate var value: JSONValue { .object(["model": .string(model)]) }
 }
 
+/// Request client proposals with MessagesParams.tools. Treat every tool_use as
+/// untrusted input. Neither AI Pay nor this SDK executes commands or opens files.
+public enum MessagesClientTools {
+  /// Use nil or a value in ModelCapabilities.messagesBashEngines.
+  public static func bash(engine: String? = nil) -> JSONValue {
+    var value: [String: JSONValue] = ["type": "bash"]
+    if let engine { value["parameters"] = .object(["engine": .string(engine)]) }
+    return .object(value)
+  }
+
+  public static func bash20250124() -> JSONValue {
+    .object(["type": "bash_20250124", "name": "bash"])
+  }
+
+  public static func textEditor() -> JSONValue {
+    .object(["type": "text_editor_20250124", "name": "str_replace_editor"])
+  }
+
+  /// After a complete message, reply separately to each declined tool_use.
+  public static func decline(toolUseId: String) -> JSONValue {
+    .object(["type": "tool_result", "tool_use_id": .string(toolUseId),
+             "is_error": true, "content": "Declined by the application."])
+  }
+}
+
 /// Native search tools for Messages. Check ModelCapabilities.messagesWebSearchTypes first.
 public enum MessagesWebSearch: String, Sendable, CaseIterable {
   case v20250305 = "web_search_20250305"
@@ -17,7 +42,13 @@ public enum MessagesWebSearch: String, Sendable, CaseIterable {
   /// Pass one domain list at most. The service applies the model's limit to maxUses.
   public func tool(maxUses: Int? = nil, allowedDomains: [String]? = nil,
                    blockedDomains: [String]? = nil) -> JSONValue {
+    tool(maxUses: maxUses, allowedDomains: allowedDomains, blockedDomains: blockedDomains, userLocation: nil)
+  }
+
+  public func tool(maxUses: Int? = nil, allowedDomains: [String]? = nil,
+                   blockedDomains: [String]? = nil, userLocation: WebSearchLocation?) -> JSONValue {
     var value: [String: JSONValue] = ["type": .string(rawValue), "name": "web_search"]
+    value["user_location"] = userLocation?.json
     value["max_uses"] = maxUses.map { .number(Double($0)) }
     value["allowed_domains"] = allowedDomains.map { .array($0.map(JSONValue.string)) }
     value["blocked_domains"] = blockedDomains.map { .array($0.map(JSONValue.string)) }
@@ -55,6 +86,7 @@ public struct MessagesParams: Sendable {
   public var outputConfig: JSONValue?
   public var metadata: JSONValue?
   public var sessionId: String?
+  public var continuationReceipt: String?
   public var provider: ProviderPrivacy?
   /// Reject unsupported cache settings before a hold.
   public var requireParameters: Bool?
@@ -109,6 +141,7 @@ public struct MessagesParams: Sendable {
     body["output_config"] = outputConfig
     body["metadata"] = metadata
     body["session_id"] = sessionId.map(JSONValue.string)
+    body["continuation_receipt"] = continuationReceipt.map(JSONValue.string)
     body["service_tier"] = serviceTier.map(JSONValue.string)
     body["speed"] = speed.map(JSONValue.string)
     body["provider"] = inferenceProvider(provider, tee: tee, requireParameters: requireParameters)
@@ -119,12 +152,16 @@ public struct MessagesParams: Sendable {
 }
 
 public struct MessagesUsage: Sendable, Equatable {
+  public var deferredToolsDetails: DeferredToolsDetails? { DeferredToolsDetails(raw["deferred_tools_details"]) }
   public var serviceTier: String? { raw["service_tier"]?.stringValue }
   public var speed: String? { raw["speed"]?.stringValue }
   /// Input excludes cache hits and writes. Output includes thinking.
   public let inputTokens: Int
   public let outputTokens: Int
   public let cacheCreationInputTokens: Int
+  /// These quantities partition cacheCreationInputTokens. Do not add the total again.
+  public var cacheCreation5mInputTokens: Int? { raw["cache_creation"]?["ephemeral_5m_input_tokens"]?.intValue }
+  public var cacheCreation1hInputTokens: Int? { raw["cache_creation"]?["ephemeral_1h_input_tokens"]?.intValue }
   public let cacheReadInputTokens: Int
   /// Native and Exa may both report this count. Read aipay.usage.web_search for the billed count.
   public var webSearchRequests: Int? { raw["server_tool_use"]?["web_search_requests"]?.intValue }

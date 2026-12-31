@@ -14,6 +14,13 @@ public struct ModelAvailability: Sendable, Equatable {
 /// What AI Pay admits on a chat model right now: each value comes from the same check the gateway runs
 /// before any hold. `true` means not refused for model capability (other limits still apply).
 public struct ModelCapabilities: Sendable, Equatable {
+  /// Cumulative answer budget. Each segment is a new billed request.
+  public var maxTotalOutputTokens: Int? { raw["long_decode"]?["max_total_output_tokens"]?.intValue }
+  public var maxOutputTokensPerRequest: Int? { raw["long_decode"]?["max_output_tokens_per_request"]?.intValue }
+  public var resumeInputReservationTokens: Int? { raw["long_decode"]?["resume_input_reservation_tokens"]?.intValue }
+  public var continuationId: String? { raw["long_decode"]?["continuation_id"]?.stringValue }
+  public var billedPerRequest: Bool? { raw["long_decode"]?["billed_per_request"]?.boolValue }
+
   public struct Parameters: Sendable, Equatable {
     public let tools: Bool
     public let toolChoice: Bool
@@ -33,12 +40,38 @@ public struct ModelCapabilities: Sendable, Equatable {
   public var verbosity: Bool? { raw["verbosity"]?.boolValue }
   /// True when this route accepts POST /v1/messages. Check ModelInfo.isAvailable separately.
   public var supportsMessages: Bool { raw["messages_api"]?["endpoint"] == "/v1/messages" }
+  /// Send all 1h markers before the 5m or default markers. Tool search uses a single lifetime.
+  public var supportsMixedMessagesCache: Bool { raw["messages_api"]?["mixed_cache_control"]?.boolValue == true }
+  /// "provider_dependent" means the pinned model can still decline inline system entries.
+  public var messagesSystemForwarding: String? { raw["messages_api"]?["system_messages"]?["forwarding"]?.stringValue }
+  public var messagesSystemClearAt: [String]? { raw["messages_api"]?["system_messages"]?["clear_at"]?.stringArray }
+  public var messagesSystemEfforts: [String]? { raw["messages_api"]?["system_messages"]?["effort"]?.stringArray }
   /// Choices for function tools. nil means no list was published. With tools, auto is the default.
   public var toolChoiceModes: [String]? { raw["tool_choice_modes"]?.stringArray }
   /// Values for Messages tool_choice.type. The "tool" choice also needs a name.
   public var messagesToolChoiceModes: [String]? { raw["messages_api"]?["tool_choice_modes"]?.stringArray }
+  public var messagesClientToolTypes: [String]? {
+    raw["messages_api"]?["client_tools"]?["types"]?.stringArray
+  }
+  public var messagesBashEngines: [String]? {
+    raw["messages_api"]?["client_tools"]?["bash_engines"]?.stringArray
+  }
+  public var responsesApplyPatchEngines: [String]? {
+    raw["responses_api"]?["apply_patch"]?["engines"]?.stringArray
+  }
+  public var responsesApplyPatchMaxSteps: Int? {
+    raw["responses_api"]?["apply_patch"]?["max_steps"]?.intValue
+  }
+  public var responsesAllowedToolModes: [String]? {
+    raw["responses_api"]?["allowed_tools"]?["modes"]?.stringArray
+  }
   public var responsesToolChoiceModes: [String]? { raw["responses_api"]?["tool_choice_modes"]?.stringArray }
   public var supportsResponses: Bool { raw["responses_api"]?["endpoint"] == "/v1/responses" }
+  public var supportsDeferLoading: Bool { raw["defer_loading"]?.boolValue == true }
+  public var messagesToolSearchMaxResults: Int? { raw["messages_api"]?["tool_search"]?["max_results"]?.intValue }
+  public var responsesToolSearchMaxResults: Int? { raw["responses_api"]?["tool_search"]?["max_results"]?.intValue }
+  public var messagesToolSearchMaxSteps: Int? { raw["messages_api"]?["tool_search"]?["max_steps"]?.intValue }
+  public var responsesToolSearchMaxSteps: Int? { raw["responses_api"]?["tool_search"]?["max_steps"]?.intValue }
   public var serverToolStopConditions: [String]? { raw["server_tool_stop_conditions"]?.stringArray }
   public var supportsDatetime: Bool { raw["server_tools"]?["datetime"]?["fee_usd"]?.stringValue == "0" }
   public var supportsWebFetch: Bool { webFetchMaxUses != nil }
@@ -51,6 +84,9 @@ public struct ModelCapabilities: Sendable, Equatable {
   public var messagesWebSearchDefaultUses: Int? { raw["messages_api"]?["web_search"]?["default_max_uses"]?.intValue }
   public var webSearchMaxUses: Int? { raw["web_search"]?["max_uses_limit"]?.intValue }
   public var webSearchPriceUSD: String? { raw["web_search"]?["per_search_retail_usd"]?.stringValue }
+  public var webSearchSupportsLocation: Bool {
+    raw["web_search"]?["native_filters"]?["user_location"]?.stringValue == "approximate"
+  }
   public var webSearchEngines: [String] {
     raw["web_search"]?["engines"]?.stringArray ?? raw["web_search"]?["engine"]?.stringValue.map { [$0] } ?? []
   }
@@ -58,6 +94,11 @@ public struct ModelCapabilities: Sendable, Equatable {
   public func exaSearchPriceUSD(mode: String = "auto") -> String? {
     raw["web_search"]?["exa"]?["modes"]?[mode]?["per_search_retail_usd"]?.stringValue
   }
+  /// Equivalent to a text-only offer if an older listing lacks inputs.
+  public var exaInputs: [String]? { raw["web_search"]?["exa"]?["inputs"]?.stringArray }
+  public var exaPDFEngines: [String]? { raw["web_search"]?["exa"]?["pdf_engines"]?.stringArray }
+  public var exaInlineOnly: Bool? { raw["web_search"]?["exa"]?["inline_only"]?.boolValue }
+  public var exaTextOnly: Bool? { raw["web_search"]?["exa"]?["text_only"]?.boolValue }
   public var exaMaxResults: Int? { raw["web_search"]?["exa"]?["max_results_limit"]?.intValue }
   public var exaMaxCharacters: Int? { raw["web_search"]?["exa"]?["max_characters_limit"]?.intValue }
   public var exaDefaultMaxResults: Int? { raw["web_search"]?["exa"]?["default_max_results"]?.intValue }
@@ -191,6 +232,27 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
   public var maximumInputImageSidePixels: Int? {
     raw["aipay"]?["capabilities"]?["image_limits"]?["maximum_side_pixels"]?.intValue
   }
+  public struct OriginalImageLimits: Sendable, Equatable {
+    public let patchSizePixels: Int
+    public let maximumPatches: Int
+    public let maximumResizedSidePixels: Int?
+    public let overflow: String
+  }
+
+  /// Use .imageURL(url, detail: .original) only when these limits are present.
+  public var originalImageLimits: OriginalImageLimits? {
+    guard let info = raw["aipay"]?["capabilities"]?["image_limits"]?["original"],
+      let patch = info["patch_size_pixels"]?.intValue, patch > 0,
+      let maximum = info["maximum_patches"]?.intValue, maximum > 0,
+      let overflow = info["overflow"]?.stringValue, overflow == "resize" || overflow == "reject"
+    else { return nil }
+    let side = info["maximum_resized_side_pixels"]?.intValue
+    if let side, side < 1 { return nil }
+    return OriginalImageLimits(
+      patchSizePixels: patch, maximumPatches: maximum,
+      maximumResizedSidePixels: side, overflow: overflow)
+  }
+
   public var audioInputFormats: [String]? {
     raw["aipay"]?["audio_input"]?["formats"]?.stringArray
   }

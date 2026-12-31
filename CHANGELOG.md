@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.42.0
+
+- Check `exaInputs`, `exaPDFEngines`, `exaInlineOnly` and `exaTextOnly` before attaching files to an Exa search. See `web_search.exa.inputs`, `pdf_engines` and `inline_only`. Older listings support text only.
+
+## 0.41.0
+
+- Search within a path or pass an empty list. Check the model before combining both domain lists on Exa or using an approximate location with native search. See `webSearchSupportsLocation`, `WebSearchLocation` and `userLocation`.
+
+## 0.40.0
+
+- Read `messagesSystemForwarding`, `messagesSystemClearAt` and `messagesSystemEfforts`. Keep inline entries in the original Messages array.
+
+## 0.39.0
+
+- Check `supportsMixedMessagesCache` and read `cacheCreation1hInputTokens` and `cacheCreation5mInputTokens` from Messages usage. No initializer changes.
+
+## 0.38.0
+
+- Read `messagesClientToolTypes` and `messagesBashEngines`. Use `MessagesClientTools.bash()`, `.textEditor()` and `.decline(toolUseId:)` with Messages. For the dated shell declaration use `MessagesClientTools.bash20250124()`. The SDK never executes a command or opens a proposed path.
+
+## 0.37.0
+
+- Read `responsesApplyPatchEngines`, add `ServerTool.applyPatch()` to Responses and report a decision using `ResponsesParams.applyPatchResult(callId:completed:output:)`. Review `applyPatchCalls` and the receipt on the final response. These methods never open or edit files.
+
+## 0.36.0
+
+- Read `aipay.capabilities.long_decode` and pass the final marker with `continuationReceipt` on Chat, Messages and Responses. Continuation requests with a receipt preserve the cumulative output limit on a budget refusal.
+
+## 0.35.0
+
+- Check `model.originalImageLimits` and send `.imageURL(url, detail: .original)`.
+- Use `ResponsesParams.allowedTools` to select functions and read `responsesAllowedToolModes` before sending.
+
+## 0.34.0
+
+- Defer selected functions with `deferLoading` on Chat, Messages and Responses. For a model that lists built-in tool search on its Messages or Responses endpoint, let the model select functions and read the aggregate counts alongside the last turn.
+
 ## 0.33.0
 
 - Use `serviceTier` or `speed` for optional paid priority processing. See `ModelInfo.priority` and `AIPayReceipt.serviceTier` for prices and billing. Messages also supports `standard_only`.

@@ -3,6 +3,75 @@ import XCTest
 @testable import AIPay
 
 final class ServerToolTests: XCTestCase {
+  func testAllowedTools() throws {
+    let caps = try XCTUnwrap(ModelCapabilities(json: [
+      "responses_api": ["allowed_tools": ["types":["function"], "modes":["auto","required"]]]
+    ]))
+    XCTAssertEqual(caps.responsesAllowedToolModes, ["auto", "required"])
+    var body = ResponsesParams(model: "test", input: "Choose a hue")
+    body.tools = [ServerTool.toolSearch(),
+      ["type":"function", "name":"paint", "defer_loading":true],
+      ["type":"function", "name":"mix", "defer_loading":true]]
+    for required in [false, true] {
+      body.toolChoice = ResponsesParams.allowedTools(["paint"], required: required)
+      let mode = required ? "required" : "auto"
+      let expected: JSONValue = ["type":"allowed_tools", "mode":.string(mode),
+        "tools":[["type":"function","name":"paint"]]]
+      for stream in [false, true] {
+        let request = try XCTUnwrap(JSONValue.parse(body.body(stream: stream)))
+        XCTAssertEqual(request["tool_choice"], expected)
+        XCTAssertEqual(request["tools"]?.arrayValue, body.tools)
+      }
+    }
+  }
+
+  func testDeferredTools() throws {
+    let caps = try XCTUnwrap(ModelCapabilities(json: [
+      "defer_loading":true,"messages_api":["tool_search":["max_results":50]]
+    ]))
+    XCTAssertTrue(caps.supportsDeferLoading)
+    XCTAssertEqual(caps.messagesToolSearchMaxResults, 50)
+    XCTAssertNil(caps.responsesToolSearchMaxResults)
+    var chat = ChatParams(model: "test", messages: [])
+    var alias = ChatTool.function(name: "mix_paint")
+    alias.deferLoading = true
+    chat.tools = [.function(name: "find_tools", deferLoading: false),
+                  .function(name: "color_chip", deferLoading: true), alias]
+    let search = ServerTool.toolSearch(maxResults: 1)
+    XCTAssertEqual(search, ["type":"tool_search", "parameters":["max_results":1]])
+    XCTAssertEqual(ServerTool.toolSearch(), ["type":"tool_search"])
+    let local = ServerTool.clientToolSearch(description: "Choose hue", parameters: ["type":"object"])
+    XCTAssertEqual(local, ["type":"tool_search", "execution":"client", "description":"Choose hue",
+                           "parameters":["type":"object"]])
+    XCTAssertEqual(ServerTool.clientToolSearch(), ["type":"tool_search", "execution":"client"])
+    var msg = MessagesParams(model: "test", messages: [], maxTokens: 512)
+    msg.tools = [search, ["name":"color_chip", "input_schema":["type":"object"],
+                          "defer_loading":true,"eager_input_streaming":false]]
+    var resp = ResponsesParams(model: "test", input: "blue?")
+    resp.tools = [search, ["name":"color_chip", "type":"function", "defer_loading":true]]
+    for stream in [false, true] {
+      let data = try JSONEncoder().encode(ChatRequestBody(params: chat, stream: stream))
+      let tools = try XCTUnwrap(JSONValue.parse(data)?["tools"]?.arrayValue)
+      XCTAssertEqual(tools, [
+        ["type":"function","function":["name":"find_tools","defer_loading":false]],
+        ["type":"function","function":["name":"color_chip","defer_loading":true]],
+        ["type":"function","function":["name":"mix_paint"],"defer_loading":true]
+      ])
+      XCTAssertEqual(try JSONValue.parse(msg.body(stream: stream))?["tools"]?.arrayValue, msg.tools)
+      XCTAssertEqual(try JSONValue.parse(resp.body(stream: stream))?["tools"]?.arrayValue, resp.tools)
+      var delegated = resp
+      delegated.tools = [local, ["name":"color_chip", "type":"function", "defer_loading":true]]
+      XCTAssertEqual(try JSONValue.parse(delegated.body(stream: stream))?["tools"]?.arrayValue, delegated.tools)
+    }
+    let receipt = try ChatCompletion(json: ["aipay":["server_tools":[
+      "tool_search":["fee_usd":"0","turns":2]
+    ]]]).aipay
+    XCTAssertEqual(receipt.toolSearchFeeUSD, "0")
+    XCTAssertEqual(receipt.toolSearchTurns, 2)
+    XCTAssertNil(receipt.toolCallsExecuted)
+    XCTAssertNil(DeferredToolsDetails(["turns":2,"prompt_tokens":9,"completion_tokens":3,"total_tokens":3]))
+  }
+
   func testAllThreeRequests() throws {
     let tools: [ServerTool] = [
       .datetime(timezone: "Asia/Taipei"),

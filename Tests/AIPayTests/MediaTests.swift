@@ -22,6 +22,22 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(wire["reasoning"], ["summary":"concise"])
   }
 
+  func testWebSearchHintAndPath() throws {
+    let hint = WebSearchLocation(city: "台北", country: "TW", timezone: "Asia/Taipei")
+    var params = ChatParams(model: "model", messages: [])
+    params.webSearch = WebSearchOptions(engine: "native", allowedDomains: ["docs.example.org/news"], userLocation: hint)
+    let body = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(ChatRequestBody(params: params, stream: false)))
+    let wire = try XCTUnwrap(body["tools"]?.arrayValue?.first?["parameters"])
+    XCTAssertEqual(wire["allowed_domains"], ["docs.example.org/news"])
+    XCTAssertEqual(wire["user_location"], ["type": "approximate", "country": "TW", "city": "台北", "timezone": "Asia/Taipei"])
+    let plugin = WebSearchPlugin(includeDomains: [], userLocation: hint)
+    let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(plugin))
+    XCTAssertEqual(encoded["user_location"], hint.json)
+    XCTAssertEqual(encoded["include_domains"], [])
+    XCTAssertTrue(try XCTUnwrap(ModelCapabilities(json: ["web_search":["native_filters":["user_location":"approximate"]]])).webSearchSupportsLocation)
+    XCTAssertFalse(try XCTUnwrap(ModelCapabilities(json: [:])).webSearchSupportsLocation)
+  }
+
   func testExaSearchAndCatalog() throws {
     let old: (String?, String?, Int?, Int?, Int?, [String]?, [String]?) -> WebSearchOptions = WebSearchOptions.init
     XCTAssertEqual(old(nil, nil, 1, nil, nil, nil, nil), WebSearchOptions(maxUses: 1))
@@ -36,6 +52,7 @@ final class MediaTests: XCTestCase {
     XCTAssertNil(native.exaSearchPriceUSD())
     let caps = try XCTUnwrap(ModelCapabilities(json: ["web_search":[
       "engine":"native","engines":["native","exa"],"exa":[
+        "text_only":false,"inputs":["text","file","image"],"pdf_engines":["native"],"inline_only":true,
         "modes":["auto":["per_search_retail_usd":"0.007"],"deep":["per_search_retail_usd":"0.012"]],
         "max_results_limit":10,"max_characters_limit":100000,"default_max_results":2,
         "default_max_characters":512,"max_input_tokens_per_round":4096]]]))
@@ -43,6 +60,12 @@ final class MediaTests: XCTestCase {
     XCTAssertNil(caps.exaSearchPriceUSD(mode: "unlisted"))
     XCTAssertEqual(caps.exaSearchPriceUSD(), "0.007")
     XCTAssertEqual(caps.exaSearchPriceUSD(mode: "deep"), "0.012")
+    XCTAssertNil(native.exaInputs)
+    XCTAssertNil(native.exaInlineOnly)
+    XCTAssertEqual(caps.exaTextOnly, false)
+    XCTAssertEqual(caps.exaInputs, ["text","file","image"])
+    XCTAssertEqual(caps.exaPDFEngines, ["native"])
+    XCTAssertEqual(caps.exaInlineOnly, true)
     XCTAssertEqual(caps.exaMaxResults, 10)
     XCTAssertEqual(caps.exaMaxCharacters, 100000)
     XCTAssertEqual(caps.exaDefaultMaxResults, 2)

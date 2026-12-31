@@ -47,6 +47,27 @@ public struct ResponsesParams: Sendable {
   public var text: JSONValue?
   public var tools: [JSONValue]?
   public var toolChoice: JSONValue?
+
+  /// Report an actual outcome. Set completed to false when declining a proposal.
+  public static func applyPatchResult(
+    callId: String, completed: Bool, output: String? = nil
+  ) -> JSONValue {
+    var fields: [String: JSONValue] = [
+      "type": .string("apply_patch_call_output"), "call_id": .string(callId),
+      "status": .string(completed ? "completed" : "failed")
+    ]
+    if let output { fields["output"] = .string(output) }
+    return .object(fields)
+  }
+
+  /// Pass distinct declared function names, including any deferred functions that can be found.
+  public static func allowedTools(_ names: [String], required: Bool = false) -> JSONValue {
+    .object([
+      "type": .string("allowed_tools"),
+      "mode": .string(required ? "required" : "auto"),
+      "tools": .array(names.map { .object(["type": .string("function"), "name": .string($0)]) })
+    ])
+  }
   public var parallelToolCalls: Bool?
   public var truncation: String?
   public var include: [String]?
@@ -60,6 +81,7 @@ public struct ResponsesParams: Sendable {
   public var promptCacheOptions: JSONValue?
   public var safetyIdentifier: String?
   public var sessionId: String?
+  public var continuationReceipt: String?
   public var trace: JSONValue?
   public var streamOptions: JSONValue?
   public var accessPrograms: JSONValue?
@@ -135,6 +157,7 @@ public struct ResponsesParams: Sendable {
     body["prompt_cache_options"] = promptCacheOptions
     body["safety_identifier"] = safetyIdentifier.map(JSONValue.string)
     body["session_id"] = sessionId.map(JSONValue.string)
+    body["continuation_receipt"] = continuationReceipt.map(JSONValue.string)
     body["trace"] = trace
     body["stream_options"] = streamOptions
     body["access_programs"] = accessPrograms
@@ -156,6 +179,7 @@ public struct ResponsesParams: Sendable {
 }
 
 public struct ResponsesUsage: Sendable, Equatable {
+  public var deferredToolsDetails: DeferredToolsDetails? { DeferredToolsDetails(raw["deferred_tools_details"]) }
   /// Input already includes cache reads and writes. Output includes reasoning.
   public let inputTokens: Int
   public let outputTokens: Int
@@ -177,6 +201,7 @@ public struct ResponsesUsage: Sendable, Equatable {
 private struct InvalidResponsesReply: Error {}
 
 public struct ResponsesResponse: Sendable {
+  public var toolChoice: JSONValue? { raw["tool_choice"] }
   public var serviceTier: String? { raw["service_tier"]?.stringValue }
   public let id: String
   public let model: String
@@ -184,6 +209,22 @@ public struct ResponsesResponse: Sendable {
   public let receiptOnly: Bool
   public let status: String?
   public let output: [JSONValue]?
+  /// Proposed operations to review. Neither status means an edit was applied.
+  public var applyPatchCalls: [JSONValue] {
+    guard status == "completed" else { return [] }
+    return (output ?? []).filter { item in
+      guard item["type"] == "apply_patch_call",
+        item["status"] == "completed" || item["status"] == "in_progress",
+        item["call_id"]?.stringValue?.isEmpty == false,
+        let operation = item["operation"],
+        operation["path"]?.stringValue?.isEmpty == false else { return false }
+      switch operation["type"]?.stringValue {
+      case "create_file", "update_file": return operation["diff"]?.stringValue != nil
+      case "delete_file": return operation["diff"] == nil
+      default: return false
+      }
+    }
+  }
   public let usage: ResponsesUsage?
   public let aipay: AIPayReceipt
   public let requestKeys: RequestKeys
@@ -225,6 +266,7 @@ public struct ResponsesEvent: Sendable {
   public let response: ResponsesResponse?
   public var sequenceNumber: Int? { raw["sequence_number"]?.intValue }
   public var delta: String? { raw["delta"]?.stringValue }
+  public var diff: String? { raw["diff"]?.stringValue }
   public var aipay: AIPayReceipt? { response?.aipay }
 }
 

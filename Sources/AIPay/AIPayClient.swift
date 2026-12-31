@@ -302,7 +302,7 @@ final class ClientCore: Sendable {
         continue
       }
       if let budget = error as? BudgetExceededError, budget.reason != "full_input_reserve",
-        params.candidates == nil, options.shrinkOnBudgetExceeded, !shrunk,
+        params.continuationReceipt == nil, params.candidates == nil, options.shrinkOnBudgetExceeded, !shrunk,
         let affordable = await affordableOutput(budget, model: inferenceModel(params.model, tee: params.provider?.tee == true, chat: true))
       {
         var current = requestParams.maxTokens ?? requestParams.maxCompletionTokens

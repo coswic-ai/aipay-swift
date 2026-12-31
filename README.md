@@ -16,7 +16,7 @@ The examples use placeholder hosts (`https://api.aipay.example`, `https://auth.a
 Swift Package Manager, in Xcode (File → Add Package Dependencies) or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.33.0"),
+.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.37.0"),
 // target dependency:
 .product(name: "AIPay", package: "aipay-swift"),
 ```
@@ -197,6 +197,39 @@ Look for `start` and `end` in `words`. The first speaker ID can be 0. Several pe
 
 Media calls send one POST. On a 401 they return the error without automatically renewing the token or resending the request. Before a media call, generate and securely save your own `idempotencyKey` and `replayKey` with the original payload. A timeout or cancellation can occur after charging, before the SDK can give you the generated keys. Check the original outcome before sending anything else.
 
+### Continue a stopped answer
+
+Check that Swift 0.36.0 or later is published and installed. Select one available model with `aipay.capabilities.long_decode` in `GET /v1/models`. Read `max_output_tokens_per_request` for a single segment and `max_total_output_tokens` for the whole answer. If both limits are equal, you can resume an early stop only up to that same total. To write beyond one full segment, choose a model with a higher total. Each segment is billed separately. Prior output, including reasoning, counts as input on later segments. Get approval for up to two charges before using the two-step sample.
+
+This example requests 32 tokens and then raises the cumulative cap to 64. Keep the original turns and add only the last matching marker from the stopped assistant turn. Keep the same account, model, route, format and parameters. Use a fresh idempotency key for each new segment. If an outcome is uncertain, recover with the original body and keys before continuing. Never log the encrypted data or the receipt token.
+
+```swift
+// client is signed in. model is the model the user chose for both calls.
+let listing = try await client.models.list().first { $0.id == model && $0.isAvailable }
+if let limits = listing?.capabilities, limits.billedPerRequest == true, let id = limits.continuationId {
+  let turns: [ChatMessage] = [.user("List the integers from 1 to 300.")]
+  var request = ChatParams(model: model, messages: turns, maxTokens: 32)
+  let first = try await client.chat.completions.create(request)
+  if let choice = first.choices.first, choice.finishReason == "length",
+     let marker = choice.message.reasoningDetails?.last(where: { $0.raw["id"]?.stringValue == id }),
+     marker.type == "reasoning.encrypted", marker.raw["data"]?.stringValue?.isEmpty == false,
+     let proof = first.aipay.continuationReceipt {
+    request.messages.append(ChatMessage(role: .assistant, content: .text(""), reasoningDetails: [marker]))
+    request.maxTokens = 64
+    request.continuationReceipt = proof
+    let second = try await client.chat.completions.create(request)
+    let answer = (choice.message.content ?? "") + (second.choices.first?.message.content ?? "")
+    let charges = [first.aipay.costUUsd, second.aipay.costUUsd]
+  }
+}
+```
+
+For Messages and Responses set `continuationReceipt` on the corresponding parameters. The model exposes `maxTotalOutputTokens`, `maxOutputTokensPerRequest` and `resumeInputReservationTokens` on its capabilities.
+
+A valid `aipay.continuation_receipt` goes back as `continuation_receipt`. Send it with the matching marker. A matching receipt can reduce the reservation and lets a text answer exceed 65,536 output tokens if the model allows it. AI Pay reserves the remaining output up to 65,536 per request. `resume_input_reservation_tokens` is the upper bound for input. Without a receipt, AI Pay estimates input from submitted bytes and caps total output at 65,536. A mismatched receipt fails before dispatch. Continue only if the cumulative limit exceeds all output used so far, including reasoning. Do not subtract prior output from the limit. Stop if there is no usable marker or the next total exceeds the published maximum.
+
+For Messages wait for `stop_reason: "max_tokens"` and send the last `redacted_thinking` block as the only content of the final assistant turn. For Responses wait for `status: "incomplete"` with `incomplete_details.reason: "max_output_tokens"`. Append the last `reasoning` item with `id: "gemini-continuation"` and intact `encrypted_content` to the original input. Use `max_output_tokens` for Responses. For streaming, wait for the final receipt and keep the latest complete marker.
+
 ### Long answers in one response
 
 Check that 0.32.0 or later has been published and installed before using the typed receipt field.
@@ -287,6 +320,147 @@ let vector = try await client.embeddings.create(model: model, input: "May weathe
 Keep the original request keys and exactly the same content. For 429, wait for Retry-After. For 409 in_flight, wait until the first upload is no longer running before checking the same keys. A new key can start a second paid call. Do not automatically retry an unknown outcome.
 
 
+### Send a one-turn reminder
+
+Choose an available `model` with `aipay.capabilities.messages_api.system_messages` in `GET /v1/models`. With `forwarding` set to `provider_dependent`, AI Pay preserves these entries in order. The provider may decline. Check for `next_user_message` in `clear_at` and `low` in `effort`. This example sends one paid request.
+
+Check `messagesSystemClearAt` and `messagesSystemEfforts` in Swift 0.40.0+ once published and installed. Use a signed-in `client` inside an async throwing function.
+
+```swift
+let request = MessagesParams(model: model, messages: [
+    ["role": "user", "content": "Summarize our checklist."],
+    ["role": "system", "content": "Use two short bullets.", "clear_at": "next_user_message"],
+    ["role": "system", "content": "", "output_config": ["effort": "low"]]
+], maxTokens: 160)
+let reply = try await client.messages.create(request)
+print(reply.aipay.costUUsd)
+```
+
+Only put trusted app instructions in system messages. For a one-turn reminder, put text after the user turn and before the reply. Complete client tool results first. Keep the entry in history after it expires, without a cache marker. The next user entry clears it, even if it contains only tool results.
+
+Use a separate empty system entry for `output_config.effort`. Keep the initial setting unchanged. The level takes effect on the immediately preceding new user input or the next one. Tool results alone do not start a new level. It lasts until changed again. Leave thinking enabled. The hold allows for the full history. Check `aipay.cost_uusd` on the receipt.
+
+### Mix cache lifetimes in Messages
+
+Choose an available model with `aipay.capabilities.messages_api.mixed_cache_control` set to `true` in `GET /v1/models`. Check both write rates. This example sends one paid request. Put all `1h` markers before any `5m` or default markers, in tools, system, messages, then top-level order. Use up to four markers. Tool search requires one lifetime.
+
+Check that Swift 0.39.0 or later is published and installed. Check `supportsMixedMessagesCache`. Use a signed-in `client` and the selected `model` from an async throwing function.
+
+```swift
+var request = MessagesParams(model: model, messages: [
+    ["role": "user", "content": "Which features work offline?"]
+], maxTokens: 160)
+request.system = [[
+    "type": "text", "text": "Use the shared product guide for your answers.",
+    "cache_control": ["type": "ephemeral", "ttl": "1h"]
+]]
+request.cacheControl = ["type": "ephemeral", "ttl": "5m"]
+let reply = try await client.messages.create(request)
+if let long = reply.usage?.cacheCreation1hInputTokens,
+   let short = reply.usage?.cacheCreation5mInputTokens {
+    print(long, short)
+}
+print(reply.aipay.costUUsd)
+```
+
+The two write counts are parts of `cache_creation_input_tokens`. Never add the total again. A short prefix may result in zero writes. Check `aipay.ignored_parameters` and the receipt. In a stream use the final `message_delta` and wait for `message_stop`.
+
+### Review a command or file suggestion
+
+Check that Swift 0.38.0 or later is published and installed. Set `model` to the selected ID.
+
+Choose an available model whose `aipay.capabilities.messages_api.client_tools.types` in `GET /v1/models` lists `bash`. The example uses a signed-in client and one paid `POST /v1/messages`. AI Pay sends a function definition for review. Its text counts as input. There is no separate execution fee. Read `aipay.cost_uusd` on the receipt. The model may reply in text without proposing anything.
+
+Never run a command or open a path from model output. Wait for the complete message and `stop_reason: "tool_use"`. For streaming wait for `message_stop`. To decline, preserve all assistant blocks and reply once per `tool_use` in the next user message. Set `tool_result.tool_use_id` to the original ID and `is_error` to `true`. The examples prepare the refusal locally. Sending it is another paid request and needs fresh request keys.
+
+```swift
+var ask = MessagesParams(model: model, messages: [
+    ["role": "user", "content": "Propose a command that prints blue."]
+], maxTokens: 512)
+ask.tools = [MessagesClientTools.bash()]
+let first = try await client.messages.create(ask)
+if first.stopReason == "tool_use", let blocks = first.content {
+    let calls = blocks.filter { $0["type"]?.stringValue == "tool_use" }
+    let ids = calls.compactMap { $0["id"]?.stringValue }
+    if !ids.isEmpty && ids.count == calls.count {
+        let replies = ids.map { MessagesClientTools.decline(toolUseId: $0) }
+        var next = ask
+        next.messages.append(["role": "assistant", "content": .array(blocks)])
+        next.messages.append(["role": "user", "content": .array(replies)])
+        print(replies.count, first.aipay.costUUsd)
+    }
+}
+```
+
+When the model lists `bash_20250124`, use `MessagesClientTools.bash20250124()` for the dated declaration. For a file suggestion, choose a model listing `text_editor_20250124` and use `MessagesClientTools.textEditor()` in `tools`.
+
+### Review a file edit proposal
+
+Check that Swift 0.37.0 or later is published and installed. Set `model` to the selected ID. This example sends one paid request and prepares a refusal without sending a second request.
+
+In `GET /v1/models`, choose an available text model with `aipay.capabilities.responses_api.apply_patch`. For this example, choose one without `aipay.capabilities.required_chat_parameter`. If it is `tools`, include at least one ordinary function on each turn. Use a signed-in client. One request can include multiple model turns. Each turn uses paid tokens and there is no separate patch fee. Read `aipay.cost_uusd` and `aipay.server_tools.apply_patch` for the total charge, tool fee and reported turn count.
+
+```swift
+let question = "Suggest a one-line palette.txt containing blue."
+var request = ResponsesParams(model: model, input: .string(question), maxOutputTokens: 1024)
+request.tools = [ServerTool.applyPatch()]
+request.maxToolCalls = 1
+let first = try await client.responses.create(request)
+if first.status == "completed", let output = first.output {
+  let calls = first.applyPatchCalls
+  var history: [JSONValue] = [["role":"user", "content":.string(question)]]
+  history += output.filter { $0["type"] != "apply_patch_call" || calls.contains($0) }
+  for call in calls {
+    if let id = call["call_id"]?.stringValue {
+      history.append(ResponsesParams.applyPatchResult(callId: id, completed: false, output: "Declined."))
+    }
+  }
+  let followUp = ResponsesParams(model: model, input: .array(history), maxOutputTokens: 256)
+  print(calls.count, first.aipay.costUUsd)
+  // If there are proposals, a separate paid turn can send followUp.
+  _ = followUp
+}
+```
+
+Wait for the final completed response and receipt. Diff events can arrive together after validation. AI Pay omits rejected drafts and leaves out `turns` when the upstream does not report a round count. `apply_patch_call` items are untrusted proposals, even with a status of `completed` or `in_progress`. Do not open paths or apply diffs automatically. Check the authorized directory, symlinks, proposed changes and user permission. `create_file` and `update_file` have a path and diff. `delete_file` has only a path. Report `completed` only if the change actually succeeded. Decline with `failed`. Return the original items and one `apply_patch_call_output` per valid proposal with the same `call_id`. Sending a follow-up uses a fresh idempotency key and incurs another charge.
+
+### Find tools on demand
+
+First check that Swift 0.34.0 or later has been published and installed. Use a signed-in client and set `model` to the selected model ID.
+
+In `GET /v1/models`, choose an available chat model with `aipay.capabilities.defer_loading=true`. For this hosted test also require `aipay.capabilities.responses_api.tool_search`. Use text alone, automatic tool choice and regular service. Search has no tool fee. Each model round uses paid tokens.
+
+```swift
+var params = ResponsesParams(
+  model: model, input: "Find color_chip and request a blue sample.", maxOutputTokens: 512
+)
+params.store = false
+params.tools = [
+  ServerTool.toolSearch(maxResults: 1),
+  [
+    "type": "function", "name": "color_chip", "defer_loading": true,
+    "description": "Fetch a color sample by hue.",
+    "parameters": [
+      "type": "object", "properties": ["hue": ["type": "string"]],
+      "required": ["hue"], "additionalProperties": false
+    ]
+  ]
+]
+let answer = try await client.responses.create(params)
+let rounds = answer.aipay.toolSearchTurns
+let lookupFee = answer.aipay.toolSearchFeeUSD
+```
+
+Read `supportsDeferLoading` and `responsesToolSearchMaxResults` or `messagesToolSearchMaxResults` on the capabilities. Use `ServerTool.clientToolSearch()` for application lookup on Responses.
+
+For an application lookup omit the search stop condition. Keep all declarations in the next request. Preserve the response items and pair each `tool_search_call` with a `tool_search_output` containing `execution: "client"`, the same `call_id` and a `tools` array of exact matches with `defer_loading` removed. Send an empty array if no tool matches. Verify the user’s permission and arguments before running any function.
+
+With Swift 0.35.0+ check `responsesAllowedToolModes` on the capabilities. Before sending the request set `params.toolChoice = ResponsesParams.allowedTools(["color_chip"])`. Pass `required: true` to require a call. Check `aipay.capabilities.responses_api.allowed_tools.modes`. Keep the definitions in `tools` and allow each deferred name the model may find.
+
+For hosted search on Messages, check `aipay.capabilities.messages_api.tool_search` and use `input_schema` on your function. For manual discovery on Chat, keep a function named `find_tools` visible and put `defer_loading: true` inside each hidden `function`. Leave `tool_choice` on automatic.
+
+Hosted search defaults to one step. Read `max_steps` and `max_prompt_tokens_per_round` on the offer. `max_results` defaults to 5 and accepts 1 through 50. Loading varies by model. The full catalog can still count toward the bill. Keep Responses `tool_search` items or Messages `server_tool_use` and `tool_search_result` blocks unchanged, including `catalog_index` and `catalog_changes`. When `usage.deferred_tools_details` appears, it includes the last round. Read `aipay.server_tools.tool_search` for the lookup fee and `aipay.cost_uusd` for the total.
+
 ### Request priority processing
 
 Check that Swift 0.33.0 or later has been published and installed. Use a signed-in client and set `model` to your model ID.
@@ -370,7 +544,11 @@ For PDFs check pdf_input.maximum_files or native_pdf_input.maximum_files. For re
 
 In `/v1/responses`, use one of `input_audio` or `audio_url` per `input_audio` part. For example, `{"type":"input_audio","audio_url":"data:audio/wav;base64,BASE64_AUDIO"}`. Replace `BASE64_AUDIO` with the encoded clip. Use `audio/mpeg` for MP3. HTTP and HTTPS audio links are unsupported. A browser data URL can include a codecs list such as video/webm;codecs=vp8,opus. Responses also accepts audio/x-m4a, audio/x-wav and audio/x-flac. AI Pay sends the standard format with the original bytes. Check the model’s list first.
 
-For GPT-6 Astra, omitted `detail` and `auto` use the original image dimensions. For a large photo, `"detail":"high"` limits processing to 2,500 patches and can reduce cost. [Image sizing guide](https://developers.openai.com/api/docs/guides/images-vision)
+In Swift 0.35.0+, check `model.originalImageLimits` and use `.imageURL(url, detail: .original)` on a supported route.
+
+For small print or precise coordinates, choose a model that lists `aipay.capabilities.image_limits.original` in `GET /v1/models`. In Chat use `{"type":"image_url","image_url":{"url":"data:image/png;base64,…","detail":"original"}}`. In Responses put `detail` alongside `image_url` in the `input_image` item. Messages has no image detail field. On models with this option, omitted detail and `auto` use `high`. An explicit `original` can use more input tokens.
+
+Divide each dimension by `patch_size_pixels`, round each up and multiply. At 32 pixels per patch, 1792 × 1792 uses 56 × 56 = 3,136 patches. When `overflow` is `resize`, the model may scale the image down to fit `maximum_patches` and `maximum_resized_side_pixels`. With `reject`, reduce the dimensions or choose `high` before exceeding `maximum_patches`. A public HTTPS link can require a larger hold because its dimensions are unknown. For zero data retention send inline data on a compatible model. [Image sizing guide](https://developers.openai.com/api/docs/guides/images-vision)
 
 ```swift
 var videoParams = ChatParams(model: videoID, messages: [
@@ -418,14 +596,37 @@ Use `usage.created` on receipt events and `usage.cachedTokens`, `usage.cacheWrit
 Check `aipay.capabilities.web_search.engines` in `GET /v1/models`. With
 automatic selection, `mode`, `max_characters` or `search_context_size` require
 Exa. Search with `datetime` or `web_fetch` also requires Exa.
+Automatic selection uses Exa for filters the native engine cannot honor.
 Other requests prefer native search when available and use Exa otherwise.
 Pin `native` if the query must stay with the model provider.
 Exa receives the search query. Keep confidential data out of it.
 
-For Exa, keep all messages text-only. An attachment anywhere in the history
-returns HTTP 400 with no charge. Use just one domain list. Search tools accept
-`allowed_domains` or `excluded_domains` and the aliases `include_domains`
-or `exclude_domains`. For `openrouter:web_search` use `parameters` only.
+For Exa, check `web_search.exa.inputs` for the full history. Check `web_search.native_filters` or
+`web_search.exa.filters` before using advanced filters. If `path_prefixes` is
+true, a filter can include a path like `docs.example.org/news`. Leave off
+the scheme, query and fragment. Empty lists place no restriction. Use
+`allowed_domains` or `excluded_domains` with one spelling per list. Exa can
+combine both lists when `both_lists` is true. Aliases are `include_domains`
+and `exclude_domains`. Put `openrouter:web_search` settings inside
+`parameters`. These search options do not change web fetch permissions.
+
+Only set `user_location` with permission and only when
+`web_search.native_filters.user_location` is `approximate`. The hint goes
+to native search. Use a city or region and leave out street addresses.
+Combining the hint with Exa or an unsupported native filter returns 400
+before a charge.
+
+Once Swift 0.41.0+ is published and installed, check `webSearchSupportsLocation`.
+For a user who chose Taipei, replace the search tool in the preceding example.
+
+```swift
+let place = WebSearchLocation(city: "Taipei", country: "TW", timezone: "Asia/Taipei")
+params.webSearch = WebSearchOptions(engine: "native", maxUses: 1, userLocation: place)
+```
+
+For Messages use `MessagesWebSearch.v20260209.tool(userLocation: place)` on
+a model that lists that tool. For Responses use `place.json` as `user_location`.
+
 Check `web_search.exa` and read
 `modes.auto.per_search_retail_usd` for the example below. Replace the
 search tool in the example above with these settings. The charge for an
@@ -1133,9 +1334,25 @@ Both tools have `fee_usd` of `0`. Model tokens still cost money, including later
 
 On supported models you can attach images and PDFs with these tools. Omit `mistral-ocr`. Attachments count toward `max_prompt_tokens_per_round`. If the model lists that limit, send PDFs and videos inline. An insufficient budget returns `422`. A request that exceeds the per-round limit returns `400` with `details.limit` set to `server_tool_input_limit`. Shorten the input or reduce `max_uses` or `max_content_tokens`. Omit `datetime`, `web_fetch`, web search and hosted tool stop conditions on `:tee` routes.
 
-Combining web search with either tool requires Exa and a text-only conversation. Check `aipay.capabilities.web_search.exa` for prices and ask permission to send the query. Explicit `native` search in this combination returns HTTP 400 before billing.
+Combining web search with either tool requires Exa. Check `web_search.exa.inputs` before including attachments. Check `aipay.capabilities.web_search.exa` for prices and ask permission to send the query. Explicit `native` search in this combination returns HTTP 400 before billing.
 
 Read `aipay.server_tools.tool_calls_executed` for the total number of calls, including attempts refused after the limit. The optional `datetime.calls` and `web_fetch.calls` appear only with enough evidence. An absent count means unknown. If `includes_web_search` is true, the total can include searches. Use `aipay.usage.web_search` for billed searches. A tool call does not prove the page was read. On Messages, keep the assistant blocks intact for follow-ups, including `server_tool_use` and `redacted_thinking`. Treat the model’s tool input as data and never run it yourself. If the model invents a tool name and the error confirms `charged=false` and `retryable=true`, retry with a new `Idempotency-Key`.
+
+## Search the web with a PDF
+
+To compare a public PDF with a source on the web, check `GET /v1/models` first. Choose an available model that supports the endpoint and search. Read `aipay.capabilities.web_search.exa.inputs`. If the list is missing or `text_only` is true, keep the whole conversation text only. Otherwise check each attachment, including earlier turns, against both the endpoint and this list. An image needs `image`, a PDF needs `file`, audio needs `audio` and video needs `video`.
+
+Check the published and installed version is 0.42.0+. On the model capabilities require `exaTextOnly == false`, `exaInputs?.contains("file") == true` and `exaPDFEngines?.contains("native") == true` for this PDF. Check `exaInlineOnly` before sending a link.
+
+For a PDF, use only readers listed in `pdf_engines`. Use `native` for the Messages example below. On an endpoint that supports conversion, `cloudflare-ai` also works if listed. With `inline_only=true`, embed the data instead of sending a link. Other URL and file limits still apply. Exa cannot be combined with `mistral-ocr`, separately priced audio, `provider.zdr=true` or a confidential route.
+
+Ask for permission first. A search query may reveal details from the file to Exa. Avoid sensitive documents. Check `web_search.exa.modes.auto.per_search_retail_usd` and `max_input_tokens_per_round`. A search can cause the model to read and bill for the attachment again. `max_uses` limits searches, not the model tokens. Check your receipt for actual usage.
+
+For `POST /v1/messages`, replace `MODEL_ID` with a supported ID and `PDF_BASE64` with just the base64 of your PDF, without a data URL prefix. Include a new `Idempotency-Key` for a new request. Reuse it and the same body if the outcome is unknown.
+
+```json
+{"model":"MODEL_ID","max_tokens":1024,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"PDF_BASE64"}},{"type":"text","text":"Read the word in the document. Find a public reference for the Echo Reply in RFC 792. Cite the source."}]}],"tools":[{"type":"web_search","parameters":{"engine":"exa","max_uses":1}}]}
+```
 
 ## Search the web with Messages (0.19.0)
 
@@ -1143,7 +1360,7 @@ For web_search_20250305 on Messages, check the published and installed versions.
 
 In `GET /v1/models`, choose an available model listing `web_search_20250305` in `aipay.capabilities.messages_api.web_search.types`. Check `aipay.capabilities.web_search.engines` and `per_search_retail_usd` before sending `POST /v1/messages`. Each model round can cost money. A search can cost money even with no results. Ask the user first. The query can go to Exa when native search is unavailable. Combining search with `datetime` or `web_fetch` always uses Exa. Keep secrets and personal data out of the conversation. Search is unavailable with `provider.zdr=true` or `:tee`.
 
-Add one search tool to `tools` alongside any client tools. For `web_search_20250305`, `web_search_20260209` or `web_search_20260318`, set `name` to `web_search` and place options on the tool. Choose either `allowed_domains` or `blocked_domains` with 1–32 host names. Omit `allowed_callers` or use `["direct"]`. To choose an engine, use `web_search` and put the options in `parameters`. Set `engine` to `native` to stay with the model provider. For `exa`, send text only and check `web_search.exa.modes` for prices.
+Add one search tool to `tools` alongside any client tools. For `web_search_20250305`, `web_search_20260209` or `web_search_20260318`, set `name` to `web_search` and place options on the tool. Choose either `allowed_domains` or `blocked_domains` with 1–32 host names. Omit `allowed_callers` or use `["direct"]`. To choose an engine, use `web_search` and put the options in `parameters`. Set `engine` to `native` to stay with the model provider. For `exa`, check `web_search.exa.modes` for prices and `web_search.exa.inputs` for each attachment.
 
 Read `default_max_uses` and `max_uses_limit` on `messages_api.web_search`. `max_uses` defaults to 1. Values above 3 are reduced to 3 and listed in `aipay.ignored_parameters`. With `provider.require_parameters=true` an excessive limit fails before billing. The model can skip the search.
 
@@ -1185,7 +1402,13 @@ For Chat, Messages and Responses, use `models` to try up to four distinct model 
 
 Ask before sharing the input with another model. Check the price, input limits and features of every choice. Include `provider.zdr=true` for zero data retention or `provider.tee=true` for confidential inference across the whole list. Set both to require both. For a required parameter, set `provider.require_parameters=true`. AI Pay checks each model separately.
 
-If a model is down, busy, rejects your input or lacks a required feature, AI Pay tries the next model. After sending a request it can switch only when it confirms a refusal and releases the entire hold. It stops on timeout, an unknown result, cancellation, insufficient balance, a spending limit, missing permissions or an answer already in progress. An outage during web search, paid OCR, separately metered PDF input or audio input may still incur costs, so AI Pay stops. A per-request limit returns HTTP 422. The SDK keeps your limits on list requests. The entire list shares up to 300 seconds.
+If a model is down, busy, rejects your input or lacks a required feature, AI Pay tries the next model in order. After sending a request it must confirm that the model refused it at zero cost and release the full hold first. A confirmed refusal also releases the hold on a single model or the last choice. HTTP 5xx alone does not tell you whether you were charged.
+
+A stream can return HTTP 200 and then start with a refusal. If only heartbeats preceded that refusal, AI Pay can still try the next listed model. Switching stops once the model starts answering, reasoning or calling tools. It also stops on timeout, an unknown result, cancellation, insufficient balance, a spending limit or missing permissions. An outage during web search, server tools, paid OCR, separately metered PDF input or audio input may still incur costs, so AI Pay stops.
+
+A per-request limit returns HTTP 422. The SDK keeps your limits on list requests. All attempts share one deadline of up to 300 seconds for JSON or 600 seconds for streaming. Check details.retryable on errors. Never use a new key to repeat a request with an unknown result.
+
+If AI Pay returns `503 service_overloaded` with `details.reason` set to `request_capacity` and `details.retryable` set to `true`, this attempt never reached a model. Wait at least the number of seconds in `Retry-After` before retrying with the same body and keys. The SDK may have already retried, so bound any additional attempts. Do not automatically retry `rate_limit_unavailable`.
 
 Check `aipay.model` for the actual model and `aipay.attempts` for the ordered results. A `skipped` model was never sent the request. A `released` attempt cost zero. Each includes a public `reason`, such as `context_length_exceeded` or `model_rejected_request`. The `succeeded` entry identifies the model billed at its own price. Streams return the same summary on the receipt. If the model refuses an attachment before execution, a fallback can take over after release. On a final `400` with `retryable=false` and `charged=false`, remove the attachment or choose another model before sending a new request. If the connection drops, keep the complete body, order, `Idempotency-Key` and any `Replay-Key` unchanged for recovery. Reordering is a new request.
 

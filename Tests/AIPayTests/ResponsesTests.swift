@@ -72,6 +72,68 @@ private func events(_ frames: [String]) -> MockTransport {
 }
 
 final class ResponsesTests: XCTestCase {
+  func testApplyPatch() async throws {
+    let caps = try XCTUnwrap(ModelCapabilities(json: [
+      "responses_api": ["apply_patch": ["max_steps":3, "engines":["auto","validator"]]]
+    ]))
+    XCTAssertEqual(caps.responsesApplyPatchEngines, ["auto","validator"])
+    XCTAssertEqual(caps.responsesApplyPatchMaxSteps, 3)
+    XCTAssertEqual(ServerTool.applyPatch(), ["type":"apply_patch"])
+    let tool = ServerTool.applyPatch(engine: "validator")
+    let reply = #"{"id":"resp_1","model":"vendor/model","object":"response","store":false,"status":"completed","output":[{"type":"apply_patch_call","call_id":"p1","id":"item","status":"in_progress","operation":{"type":"create_file","path":"sample.txt","diff":"+藍"}},{"type":"apply_patch_call","status":"failed","error":"format"}],"aipay":{"usage_event_id":"u1","cost_uusd":"17","currency":"USD","request_id":"r","server_tools":{"apply_patch":{"turns":1,"fee_usd":"0"}}},"usage":{"input_tokens":11,"output_tokens":2,"total_tokens":13}}"#
+    var request = ResponsesParams(model: "vendor/model", input: "Suggest one change")
+    request.tools = [tool]
+    request.toolChoice = ["type":"apply_patch"]
+    let http = MockTransport([{ jsonResponse(200, reply) }, { jsonResponse(200, original) }])
+    let client = makeClient(http)
+    let first = try await client.responses.create(request)
+    let wire = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.first?.body)))
+    XCTAssertEqual(wire["tools"], [["type":"apply_patch", "parameters":["engine":"validator"]]])
+    XCTAssertEqual(wire["tool_choice"], request.toolChoice)
+    XCTAssertEqual(first.aipay.applyPatchTurns, 1)
+    XCTAssertEqual(first.aipay.applyPatchFeeUSD, "0")
+    XCTAssertNil(first.aipay.toolSearchTurns)
+    XCTAssertEqual(first.applyPatchCalls.count, 1)
+    let call = try XCTUnwrap(first.applyPatchCalls.first)
+    let callId = try XCTUnwrap(call["call_id"]?.stringValue)
+    XCTAssertEqual(call["operation"]?["diff"], "+藍")
+    let refusal = ResponsesParams.applyPatchResult(callId: callId, completed: false, output: "Declined.")
+    request.input = .array([call, refusal])
+    request.toolChoice = nil
+    _ = try await client.responses.create(request)
+    let sent = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.last?.body)))
+    XCTAssertEqual(sent["input"]?.arrayValue, [call, ["type":"apply_patch_call_output",
+      "call_id":"p1", "status":"failed", "output":"Declined."]])
+    XCTAssertEqual(ResponsesParams.applyPatchResult(callId: "p1", completed: true)["status"], "completed")
+    let source = events([created, #"{"type":"response.apply_patch_call_operation_diff.delta","sequence_number":1,"item_id":"item","output_index":0,"delta":"+藍"}"#,
+      #"{"type":"response.apply_patch_call_operation_diff.done","sequence_number":2,"item_id":"item","output_index":0,"diff":"+藍"}"#, #"{"type":"response.completed","sequence_number":3,"response":{"id":"resp_1","model":"vendor/model","object":"response","store":false,"status":"completed","output":[{"type":"apply_patch_call","call_id":"p1","id":"item","status":"in_progress","operation":{"type":"create_file","path":"sample.txt","diff":"+藍"}},{"type":"apply_patch_call","status":"failed","error":"format"}],"aipay":{"usage_event_id":"u1","cost_uusd":"17","currency":"USD","request_id":"r","server_tools":{"apply_patch":{"turns":1,"fee_usd":"0"}}},"usage":{"input_tokens":11,"output_tokens":2,"total_tokens":13}}}"#, "[DONE]"])
+    var frames: [ResponsesEvent] = []
+    for try await frame in try await makeClient(source).responses.stream(request) { frames.append(frame) }
+    XCTAssertEqual(frames[1].delta, "+藍")
+    XCTAssertEqual(frames[2].diff, "+藍")
+    XCTAssertEqual(frames.last?.response?.applyPatchCalls, [call])
+    for unsafe in [
+      reply.replacingOccurrences(of: #""status":"completed""#, with: #""status":"incomplete""#),
+      reply.replacingOccurrences(of: "create_file", with: "delete_file")
+    ] {
+      let rejected = try await makeClient(MockTransport([{ jsonResponse(200, unsafe) }])).responses.create(request)
+      XCTAssertTrue(rejected.applyPatchCalls.isEmpty)
+    }
+  }
+
+  func testDeferredToolUsage() async throws {
+    let reply = original.replacingOccurrences(of: #""usage":{"#, with:
+      #""usage":{"deferred_tools_details":{"turns":2,"prompt_tokens":43,"completion_tokens":17,"total_tokens":60},"#)
+    let http = MockTransport([{ jsonResponse(200, reply) }])
+    let value = try await makeClient(http, options: .init()).responses.create(params())
+    XCTAssertEqual(value.usage?.totalTokens, 13)
+    let details = try XCTUnwrap(value.usage?.deferredToolsDetails)
+    XCTAssertEqual(details.turns, 2)
+    XCTAssertEqual(details.promptTokens, 43)
+    XCTAssertEqual(details.completionTokens, 17)
+    XCTAssertEqual(details.totalTokens, 60)
+  }
+
   func testOrderedResponsesArePinnedToTheFirstFrame() async throws {
     let http = events([created, future, delta, complete, "[DONE]"])
     var p = ResponsesParams(models: ["first", "vendor/model"], input: "hi")

@@ -27,6 +27,26 @@ public enum ServerToolStop: Sendable, Equatable {
   }
 }
 
+/// Combined counts for every model round. Other native usage represents the final round.
+public struct DeferredToolsDetails: Sendable, Equatable {
+  public let turns: Int
+  public let promptTokens: Int
+  public let completionTokens: Int
+  public let totalTokens: Int
+
+  init?(_ raw: JSONValue?) {
+    guard let raw, let turns = raw["turns"]?.intValue, turns > 0,
+      let prompt = raw["prompt_tokens"]?.intValue, prompt >= 0,
+      let completion = raw["completion_tokens"]?.intValue, completion >= 0,
+      let total = raw["total_tokens"]?.intValue, total >= prompt, total - prompt == completion
+    else { return nil }
+    self.turns = turns
+    promptTokens = prompt
+    completionTokens = completion
+    totalTokens = total
+  }
+}
+
 /// A server-side call. Include it in ChatParams.serverTools or pass its
 /// value in the tools array of MessagesParams and ResponsesParams.
 public struct ServerTool: Sendable, Equatable {
@@ -38,6 +58,35 @@ public struct ServerTool: Sendable, Equatable {
     case v20260209 = "web_fetch_20260209"
     case v20260309 = "web_fetch_20260309"
     case v20260318 = "web_fetch_20260318"
+  }
+
+  /// Request a file edit proposal on Responses. Omit the engine for the default,
+  /// or use a value from responsesApplyPatchEngines. No files are opened or changed.
+  public static func applyPatch(engine: String? = nil) -> JSONValue {
+    var fields: [String: JSONValue] = ["type": .string("apply_patch")]
+    if let engine { fields["parameters"] = .object(["engine": .string(engine)]) }
+    return .object(fields)
+  }
+
+  /// Add directly to MessagesParams.tools or ResponsesParams.tools on a model
+  /// listing tool_search. Include a deferred function. maxResults ranges from 1 to 50.
+  public static func toolSearch(maxResults: Int? = nil) -> JSONValue {
+    var fields: [String: JSONValue] = ["type": .string("tool_search")]
+    if let maxResults {
+      fields["parameters"] = .object(["max_results": .number(Double(maxResults))])
+    }
+    return .object(fields)
+  }
+
+  /// For Responses. Answer each tool_search_call with a tool_search_output
+  /// containing only matching function definitions declared on this request.
+  public static func clientToolSearch(
+    description: String? = nil, parameters: [String: JSONValue]? = nil
+  ) -> JSONValue {
+    var fields: [String: JSONValue] = ["type": .string("tool_search"), "execution": .string("client")]
+    fields["description"] = description.map(JSONValue.string)
+    fields["parameters"] = parameters.map(JSONValue.object)
+    return .object(fields)
   }
 
   /// The timezone is an IANA identifier such as Asia/Taipei.

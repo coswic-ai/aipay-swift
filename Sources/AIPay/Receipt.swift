@@ -32,6 +32,7 @@ public struct ServiceTierReceipt: Sendable, Equatable {
 /// Names are the API's field names in lowerCamelCase, with `_uusd` written `UUsd` as in the TypeScript
 /// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
 public struct AIPayReceipt: Sendable, Equatable {
+  public var continuationReceipt: String? { raw["continuation_receipt"]?.stringValue }
   public var serviceTier: ServiceTierReceipt? { ServiceTierReceipt(json: raw["service_tier"]) }
   public var audioInputPricing: AudioInputPricing? {
     AudioInputPricing(json: raw["audio_input_pricing"])
@@ -49,6 +50,10 @@ public struct AIPayReceipt: Sendable, Equatable {
   public var webFetchCalls: Int? { raw["server_tools"]?["web_fetch"]?["calls"]?.intValue }
   public var includesWebSearch: Bool { raw["server_tools"]?["includes_web_search"]?.boolValue == true }
   public var datetimeFeeUSD: String? { raw["server_tools"]?["datetime"]?["fee_usd"]?.stringValue }
+  public var applyPatchTurns: Int? { raw["server_tools"]?["apply_patch"]?["turns"]?.intValue }
+  public var applyPatchFeeUSD: String? { raw["server_tools"]?["apply_patch"]?["fee_usd"]?.stringValue }
+  public var toolSearchTurns: Int? { raw["server_tools"]?["tool_search"]?["turns"]?.intValue }
+  public var toolSearchFeeUSD: String? { raw["server_tools"]?["tool_search"]?["fee_usd"]?.stringValue }
   public var webFetchFeeUSD: String? { raw["server_tools"]?["web_fetch"]?["fee_usd"]?.stringValue }
   public var attempts: [ModelAttempt]? {
     guard let items = raw["attempts"]?.arrayValue else { return nil }
