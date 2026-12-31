@@ -695,6 +695,8 @@ public struct ChatParams: Sendable, Equatable {
   /// Overrides the generated Replay-Key (the key of the stored response capsule); keep it as a pair
   /// with `idempotencyKey`.
   public var replayKey: String?
+  /// Optional "fast" alias for priority. Omit both preferences to keep standard pricing.
+  public var speed: String? = nil
 
   /// Uses the first name as primary without adding a separate model field.
   public init(models: [String], messages: [ChatMessage], maxTokens: Int? = nil) {
@@ -854,6 +856,7 @@ struct ChatRequestBody: Encodable {
     case safetyIdentifier = "safety_identifier"
     case prediction
     case serviceTier = "service_tier"
+    case speed
     case includeReasoning = "include_reasoning"
     case topP = "top_p"
     case topK = "top_k"
@@ -929,6 +932,7 @@ struct ChatRequestBody: Encodable {
     try c.encodeIfPresent(params.safetyIdentifier, forKey: .safetyIdentifier)
     try c.encodeIfPresent(params.prediction, forKey: .prediction)
     try c.encodeIfPresent(params.serviceTier, forKey: .serviceTier)
+    try c.encodeIfPresent(params.speed, forKey: .speed)
     try c.encodeIfPresent(params.toolChoice, forKey: .toolChoice)
     try c.encodeIfPresent(params.parallelToolCalls, forKey: .parallelToolCalls)
     try c.encodeIfPresent(params.logprobs, forKey: .logprobs)

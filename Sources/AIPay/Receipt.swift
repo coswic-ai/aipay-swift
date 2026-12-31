@@ -10,10 +10,29 @@ public struct ModelAttempt: Sendable, Equatable {
 /// The `aipay` receipt of a chat response: the same object in non-streaming responses, in the stream's
 /// receipt frame and in same-key replays.
 ///
+/// Read billed to choose the receipt's rates. A missing served value means no speed was reported.
+public struct ServiceTierReceipt: Sendable, Equatable {
+  public let requested: String
+  public let served: String?
+  public let billed: String
+  public let basis: String
+
+  init?(json: JSONValue?) {
+    guard let requested = json?["requested"]?.stringValue,
+      let billed = json?["billed"]?.stringValue,
+      let basis = json?["basis"]?.stringValue else { return nil }
+    self.requested = requested
+    served = json?["served"]?.stringValue
+    self.billed = billed
+    self.basis = basis
+  }
+}
+
 /// Amounts are integer µUSD strings ($1 = 1,000,000 µUSD), kept as strings so nothing is rounded.
 /// Names are the API's field names in lowerCamelCase, with `_uusd` written `UUsd` as in the TypeScript
 /// SDK (`cost_uusd` → `costUUsd`). A field the server did not send is nil; `raw` keeps the whole object.
 public struct AIPayReceipt: Sendable, Equatable {
+  public var serviceTier: ServiceTierReceipt? { ServiceTierReceipt(json: raw["service_tier"]) }
   public var audioInputPricing: AudioInputPricing? {
     AudioInputPricing(json: raw["audio_input_pricing"])
   }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.0
+
+- Use `serviceTier` or `speed` for optional paid priority processing. See `ModelInfo.priority` and `AIPayReceipt.serviceTier` for prices and billing. Messages also supports `standard_only`.
+- Existing calls can omit the new arguments. If you use an initializer as a function value, adding defaulted parameters can break its type. Keep the original overload or wrap the call in a closure.
+
 ## 0.32.0
 
 - Breaking for exhaustive switches: handle the new `ChatContentPart.videoClip` case.

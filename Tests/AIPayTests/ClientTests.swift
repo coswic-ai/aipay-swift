@@ -678,6 +678,60 @@ final class ClientTests: XCTestCase {
     XCTAssertNil(AIPayReceipt(json: [:]).audioInputItemized)
   }
 
+  func testPriorityPreferencesRatesAndMissingLabel() throws {
+    let decoder = JSONDecoder()
+    func json(_ source: String) throws -> JSONValue {
+      try decoder.decode(JSONValue.self, from: Data(source.utf8))
+    }
+    // Existing initializer references stay source-compatible.
+    let makeChat: (String, [ChatMessage], Int?) -> ChatParams = ChatParams.init(model:messages:maxTokens:)
+    let makeMessages: (String, [JSONValue], Int) -> MessagesParams = MessagesParams.init(model:messages:maxTokens:)
+    let makeResponse: (String, JSONValue, Int?) -> ResponsesParams = ResponsesParams.init(model:input:maxOutputTokens:)
+    var chat = makeChat("test/model", [.user("Hi")], 16)
+    var messages = makeMessages("test/model", [["role":"user", "content":"Hi"]], 16)
+    var responses = makeResponse("test/model", "Hi", 16)
+    let old = try JSONEncoder().encode(ChatRequestBody(params: chat, stream: false))
+    for data in [old, try messages.body(stream: false), try responses.body(stream: false)] {
+      let wire = try decoder.decode(JSONValue.self, from: data)
+      XCTAssertNil(wire["service_tier"])
+      XCTAssertNil(wire["speed"])
+    }
+    chat.serviceTier = "priority"
+    chat.speed = "fast"
+    messages.serviceTier = "standard_only"
+    let standard = try decoder.decode(JSONValue.self, from: messages.body(stream: false))
+    XCTAssertEqual(standard["service_tier"]?.stringValue, "standard_only")
+    XCTAssertNil(standard["speed"])
+    messages.serviceTier = "fast"
+    messages.speed = "fast"
+    responses.serviceTier = "priority"
+    responses.speed = "fast"
+    for stream in [false, true] {
+      let body = try JSONEncoder().encode(ChatRequestBody(params: chat, stream: stream))
+      for (index, data) in [body, try messages.body(stream: stream), try responses.body(stream: stream)].enumerated() {
+        let wire = try decoder.decode(JSONValue.self, from: data)
+        XCTAssertEqual(wire["service_tier"]?.stringValue, index == 1 ? "fast" : "priority")
+        XCTAssertEqual(wire["speed"]?.stringValue, "fast")
+      }
+    }
+    let offer = try XCTUnwrap(ModelInfo(json: json(#"{"id":"sample","aipay":{"priority":{"service_tier":"priority","endpoints":["/v1/messages"],"parameters":{"tools":false},"max_prompt_tokens":1000,"supports_zero_data_retention":false,"prices_per_million_uusd":{"in_tok":"500000"},"input_price_tiers":[{"after_prompt_tokens":700,"reference_prices_per_million_uusd":{"in_tok":"700000"},"retail_prices_per_million_uusd":{"in_tok":"700000"}}]}}}"#))?.priority)
+    XCTAssertEqual(offer.endpoints, ["/v1/messages"])
+    XCTAssertEqual(offer.maxPromptTokens, 1000)
+    XCTAssertEqual(offer.parameters["tools"], false)
+    XCTAssertEqual(offer.supportsZeroDataRetention, false)
+    XCTAssertEqual(offer.pricesPerMillionUUsd["in_tok"], "500000")
+    XCTAssertEqual(offer.inputPriceTiers.first?.retailPricesPerMillionUUsd["in_tok"], "700000")
+    XCTAssertNil(ModelInfo(json: ["id":"other"])?.priority)
+    let rate = try XCTUnwrap(AIPayReceipt(json: json(#"{"service_tier":{"requested":"priority","served":null,"billed":"default","basis":"matched_cost"}}"#)).serviceTier)
+    XCTAssertEqual(rate.requested, "priority")
+    XCTAssertNil(rate.served)
+    XCTAssertEqual(rate.billed, "default")
+    XCTAssertEqual(rate.basis, "matched_cost")
+    XCTAssertNil(AIPayReceipt(json: [:]).serviceTier)
+    let future = AIPayReceipt(json: ["service_tier":["requested":"priority", "served":"new-tier", "billed":"default", "basis":"reported"]])
+    XCTAssertEqual(future.serviceTier?.served, "new-tier")
+  }
+
   func testTextPluginWireAndReceipt() throws {
     let options: [TextPlugin] = [.contextCompression(enabled: false), .responseHealing()]
     var chat = ChatParams(model: "test/model", messages: [.user("JSON")])

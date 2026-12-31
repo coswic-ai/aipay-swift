@@ -140,6 +140,7 @@ public struct ChatCompletion: Sendable, Equatable {
   public let id: String
   public let object: String
   public var created: Int? { raw["created"]?.intValue }
+  public var serviceTier: String? { raw["service_tier"]?.stringValue }
   public let model: String
   /// Empty on a receipt-only replay (a resend without the Replay-Key).
   public let choices: [Choice]
@@ -222,6 +223,7 @@ public struct ChatChunk: Sendable, Equatable {
   public let id: String
   public let object: String
   public var created: Int? { raw["created"]?.intValue }
+  public var serviceTier: String? { raw["service_tier"]?.stringValue }
   public let model: String
   public let choices: [Choice]
   public let raw: JSONValue

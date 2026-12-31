@@ -16,7 +16,7 @@ The examples use placeholder hosts (`https://api.aipay.example`, `https://auth.a
 Swift Package Manager, in Xcode (File → Add Package Dependencies) or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.9.0"),
+.package(url: "https://github.com/coswic-ai/aipay-swift.git", from: "0.33.0"),
 // target dependency:
 .product(name: "AIPay", package: "aipay-swift"),
 ```
@@ -286,6 +286,26 @@ let vector = try await client.embeddings.create(model: model, input: "May weathe
 
 Keep the original request keys and exactly the same content. For 429, wait for Retry-After. For 409 in_flight, wait until the first upload is no longer running before checking the same keys. A new key can start a second paid call. Do not automatically retry an unknown outcome.
 
+
+### Request priority processing
+
+Check that Swift 0.33.0 or later has been published and installed. Use a signed-in client and set `model` to your model ID.
+
+For standard streaming, read `streamMaxOutputTokens` and `streamDefaultMaxOutputTokens` on `ModelInfo`. Check `priority.streamMaxOutputTokens` for the priority limit. Older catalogs may omit these fields.
+
+For a paid text request, first check `GET /v1/models` for `/v1/chat/completions` under `aipay.priority.endpoints`. Confirm the prompt limits, both sets of prices and the applicable input tiers with the user. For zero data retention, also require `aipay.priority.supports_zero_data_retention=true`. Leave out attachments and hosted tools. Priority is unavailable for batches.
+
+```swift
+var params = ChatParams(model: model, messages: [.user("Name one tree.")])
+params.maxTokens = 64
+params.serviceTier = "priority"
+let answer = try await client.chat.completions.create(params)
+let billed = answer.aipay.serviceTier?.billed
+```
+
+The SDK uses `serviceTier` and `speed`. On the wire, `service_tier="fast"` and `speed="fast"` also request priority. Only Messages accepts `service_tier="standard_only"`. Omit both fields for regular service.
+
+The hold covers the larger estimate. A downgrade costs the standard rate. Read `requested`, `served`, `billed` and `basis` in `aipay.service_tier` on the receipt. When `served` is null the supplier did not name the tier. Use `billed` for the charge. If the invoice fits neither price and the provider did not name the tier, the lower total applies.
 
 ### Trim long conversations and repair JSON (0.32.0)
 

@@ -77,6 +77,8 @@ public struct ResponsesParams: Sendable {
   public var stopServerToolsWhen: JSONValue?
   public var idempotencyKey: String?
   public var replayKey: String?
+  /// Optional "fast" alias for priority. Omit both preferences to keep standard pricing.
+  public var speed: String? = nil
 
   /// Uses the first name as primary without adding a separate model field.
   public init(models: [String], input: JSONValue, maxOutputTokens: Int? = nil) {
@@ -114,6 +116,7 @@ public struct ResponsesParams: Sendable {
     body["presence_penalty"] = presencePenalty.map(JSONValue.number)
     body["provider"] = inferenceProvider(provider, tee: tee, requireParameters: requireParameters)
     body["service_tier"] = serviceTier.map(JSONValue.string)
+    body["speed"] = speed.map(JSONValue.string)
     body["metadata"] = metadata
     body["reasoning"] = reasoning
     body["text"] = text
@@ -174,6 +177,7 @@ public struct ResponsesUsage: Sendable, Equatable {
 private struct InvalidResponsesReply: Error {}
 
 public struct ResponsesResponse: Sendable {
+  public var serviceTier: String? { raw["service_tier"]?.stringValue }
   public let id: String
   public let model: String
   /// A receipt-only replay has no output, status or usage.

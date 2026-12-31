@@ -62,6 +62,10 @@ public struct MessagesParams: Sendable {
   public var tee: Bool = false
   public var idempotencyKey: String?
   public var replayKey: String?
+  /// Request "priority" only where ModelInfo.priority lists the eligible price.
+  public var serviceTier: String? = nil
+  /// Optional "fast" alias for priority. Omit both preferences to keep standard pricing.
+  public var speed: String? = nil
 
   /// Uses the first name as primary without adding a separate model field.
   public init(models: [String], messages: [JSONValue], maxTokens: Int) {
@@ -105,6 +109,8 @@ public struct MessagesParams: Sendable {
     body["output_config"] = outputConfig
     body["metadata"] = metadata
     body["session_id"] = sessionId.map(JSONValue.string)
+    body["service_tier"] = serviceTier.map(JSONValue.string)
+    body["speed"] = speed.map(JSONValue.string)
     body["provider"] = inferenceProvider(provider, tee: tee, requireParameters: requireParameters)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -113,6 +119,8 @@ public struct MessagesParams: Sendable {
 }
 
 public struct MessagesUsage: Sendable, Equatable {
+  public var serviceTier: String? { raw["service_tier"]?.stringValue }
+  public var speed: String? { raw["speed"]?.stringValue }
   /// Input excludes cache hits and writes. Output includes thinking.
   public let inputTokens: Int
   public let outputTokens: Int

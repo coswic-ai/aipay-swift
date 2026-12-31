@@ -166,6 +166,12 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
   /// AI Pay's planned end of price renewals (UTC). Check availability separately.
   public var stopSellingAt: String? { raw["aipay"]?["stop_selling_at"]?.stringValue }
 
+  /// Standard streaming ceiling. Check priority.streamMaxOutputTokens separately.
+  public var streamMaxOutputTokens: Int? { raw["aipay"]?["stream_max_output_tokens"]?.intValue }
+
+  /// Normal streaming allowance when no output limit is supplied.
+  public var streamDefaultMaxOutputTokens: Int? { raw["aipay"]?["stream_default_max_output_tokens"]?.intValue }
+
   /// Additional output reserved once per request. The requested limit is unchanged.
   public var extraOutputTokensReserved: Int? { raw["aipay"]?["extra_output_tokens_reserved"]?.intValue }
 
@@ -314,7 +320,39 @@ public struct HttpsInput: Sendable, Equatable {
   public var defaultPdfEngine: PdfEngine? { raw["default_pdf_engine"]?.stringValue.flatMap(PdfEngine.init(rawValue:)) }
 }
 
+/// Eligibility, limits and prices for optional faster text processing.
+public struct PriorityOffer: Sendable, Equatable {
+  public let raw: JSONValue
+  public var serviceTier: String? { raw["service_tier"]?.stringValue }
+  public var endpoints: [String] { raw["endpoints"]?.stringArray ?? [] }
+  public var inputModalities: [String] { raw["input_modalities"]?.stringArray ?? [] }
+  public var outputModalities: [String] { raw["output_modalities"]?.stringArray ?? [] }
+  public var hostedTools: Bool? { raw["hosted_tools"]?.boolValue }
+  public var supportsZeroDataRetention: Bool? { raw["supports_zero_data_retention"]?.boolValue }
+  public var contextTokens: Int? { raw["context_tokens"]?.intValue }
+  public var maxPromptTokens: Int? { raw["max_prompt_tokens"]?.intValue }
+  public var hardMaxOutputTokens: Int? { raw["hard_max_output_tokens"]?.intValue }
+  public var streamMaxOutputTokens: Int? { raw["stream_max_output_tokens"]?.intValue }
+  public var samplingParameters: [String] { raw["sampling_parameters"]?.stringArray ?? [] }
+  public var toolChoiceModes: [String] { raw["tool_choice_modes"]?.stringArray ?? [] }
+  public var verbosity: Bool? { raw["verbosity"]?.boolValue }
+  public var parameters: [String: Bool] {
+    raw["parameters"]?.objectValue?.compactMapValues { $0.boolValue } ?? [:]
+  }
+  public var pricesPerMillionUUsd: [String: String] { raw["prices_per_million_uusd"]?.stringMap ?? [:] }
+  public var referencePricesPerMillionUUsd: [String: String] { raw["reference_prices_per_million_uusd"]?.stringMap ?? [:] }
+  public var retailPricesPerMillionUUsd: [String: String] { raw["retail_prices_per_million_uusd"]?.stringMap ?? [:] }
+  public var inputPriceTiers: [ModelInfo.InputPriceTier] {
+    raw["input_price_tiers"]?.arrayValue?.compactMap(ModelInfo.InputPriceTier.init(json:)) ?? []
+  }
+}
+
 extension ModelInfo {
+  public var priority: PriorityOffer? {
+    guard let data = raw["aipay"]?["priority"], data.objectValue != nil else { return nil }
+    return PriorityOffer(raw: data)
+  }
+
   public var fileIdInput: FileIdInput? {
     guard let data = raw["aipay"]?["file_id_input"], data.objectValue != nil else { return nil }
     return FileIdInput(raw: data)
