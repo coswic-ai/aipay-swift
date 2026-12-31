@@ -63,6 +63,8 @@ public struct BatchParams: Sendable, CustomStringConvertible, CustomDebugStringC
 
 public struct BatchInfo: Sendable, Equatable {
   public let raw: JSONValue
+  public var maximumCompletionSeconds: Int? { raw["maximum_completion_seconds"]?.intValue }
+  public var maximumHoldSeconds: Int? { raw["maximum_hold_seconds"]?.intValue }
   public var maxRequests: Int? { raw["max_requests"]?.intValue }
   public var maximumBodyBytes: Int? { raw["maximum_body_bytes"]?.intValue }
   public var reservation: JSONValue? { raw["reservation"] }
@@ -106,6 +108,8 @@ public struct BatchJob: Sendable, Identifiable {
   public let aipay: AIPayReceipt
   public let requestKeys: RequestKeys?
   public let raw: JSONValue
+  public var maximumCompletionSeconds: Int? { raw["maximum_completion_seconds"]?.intValue }
+  public var maximumHoldSeconds: Int? { raw["maximum_hold_seconds"]?.intValue }
   public var delivered: Int? { raw["delivered"]?.intValue }
   public var missing: Int? { raw["missing"]?.intValue }
   public var partial: Bool? { raw["partial"]?.boolValue }

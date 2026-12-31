@@ -4,7 +4,7 @@ import Foundation
 public struct ModelAvailability: Sendable, Equatable {
   /// `available` or `unavailable`.
   public let status: String
-  /// Why it is unavailable (`pricing_stale`, `model_price_unavailable`, `pricing_unverified`, `batch_chat_seller_changed`, …).
+  /// Why it is unavailable (`pricing_stale`, `model_price_unavailable`, `pricing_unverified`, `batch_chat_seller_changed`, `model_retired`, …).
   public let reason: String?
   public let checkedAt: String?
 
@@ -29,6 +29,7 @@ public struct ModelCapabilities: Sendable, Equatable {
   /// `text`, `audio`.
   public let outputs: [String]
   public let parameters: Parameters
+  public var requiredChatParameter: String? { raw["required_chat_parameter"]?.stringValue }
   public var verbosity: Bool? { raw["verbosity"]?.boolValue }
   /// True when this route accepts POST /v1/messages. Check ModelInfo.isAvailable separately.
   public var supportsMessages: Bool { raw["messages_api"]?["endpoint"] == "/v1/messages" }
@@ -175,6 +176,41 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
     public let tileSidePixels: Int
     public let tokensPerTile: Int
     public let initialMultiplier: Int
+  }
+
+  /// Per-request attachment limits include chat history. Absent for unsupported inputs.
+  public var maximumInputImages: Int? {
+    raw["aipay"]?["capabilities"]?["image_limits"]?["maximum_images"]?.intValue
+  }
+  public var maximumInputImageSidePixels: Int? {
+    raw["aipay"]?["capabilities"]?["image_limits"]?["maximum_side_pixels"]?.intValue
+  }
+  public var audioInputFormats: [String]? {
+    raw["aipay"]?["audio_input"]?["formats"]?.stringArray
+  }
+  public var videoInputFormats: [String]? {
+    raw["aipay"]?["video_input"]?["formats"]?.stringArray
+  }
+  public var maximumAudioClips: Int? {
+    raw["aipay"]?["audio_input"]?["maximum_clips"]?.intValue
+  }
+  public var maximumNativePDFs: Int? {
+    raw["aipay"]?["native_pdf_input"]?["maximum_files"]?.intValue
+  }
+  public var supportsResponseHealing: Bool { raw["aipay"]?["response_healing"]?["supported"]?.boolValue == true }
+  public var responseHealingMaxBytes: Int? { raw["aipay"]?["response_healing"]?["max_bytes"]?.intValue }
+  public var supportsContextCompression: Bool { raw["aipay"]?["context_compression"]?["supported"]?.boolValue == true }
+  public var contextCompressionDefault: Bool { raw["aipay"]?["context_compression"]?["default_enabled"]?.boolValue == true }
+  public var compressionContextTokens: Int? { raw["aipay"]?["context_compression"]?["context_tokens"]?.intValue }
+  public var youtubeInput: Bool { raw["aipay"]?["video_input"]?["youtube"]?.boolValue == true }
+  public var videoProcessingModes: [String]? {
+    raw["aipay"]?["video_input"]?["sampling"]?["processing"]?.stringArray
+  }
+  public var maximumVideoFPS: Int? {
+    raw["aipay"]?["video_input"]?["sampling"]?["max_fps"]?.intValue
+  }
+  public var maximumInputVideos: Int? {
+    raw["aipay"]?["video_input"]?["maximum_videos"]?.intValue
   }
 
   public var imageInputReservationLimit: Int? {

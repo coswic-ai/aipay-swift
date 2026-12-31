@@ -7,9 +7,9 @@ private let id = #"c5ef61b0-387e-42fb-968f-69304ff0182f"#
 private let wave =
   #"{"model":"studio/text:batch","endpoint":"/v1/chat/completions","completion_window":"24h","requests":[{"custom_id":"row-1","body":{"messages":[{"role":"user","content":"hello"}],"max_tokens":99,"temperature":0,"top_p":1,"top_k":10,"min_p":0.1,"top_a":0.2,"frequency_penalty":0.1,"presence_penalty":0.1,"repetition_penalty":1,"seed":0,"stop":["end"],"logit_bias":{"0":-1},"reasoning":{"effort":"high"},"include_reasoning":false,"verbosity":"low","response_format":{"type":"json_object"},"structured_outputs":true,"tools":[{"type":"function","function":{"name":"example","parameters":{"type":"object","properties":{}}}}],"tool_choice":"auto","strict_tool_schemas":true,"parallel_tool_calls":false,"logprobs":true,"top_logprobs":1}},{"custom_id":"row-2","body":{"messages":[{"role":"user","content":"第二筆"}],"max_tokens":7,"reasoning_effort":"minimal"}}]}"#
 private let pending =
-  #"{"object":"batch","id":"c5ef61b0-387e-42fb-968f-69304ff0182f","model":"studio/text:batch","endpoint":"/v1/chat/completions","completion_window":"24h","created_at":1,"polling_url":"https://never.invalid/path","status":"validating","request_counts":{"total":2,"completed":0,"failed":0},"aipay":{"operation":"ai_batch","usage_event_id":"c5ef61b0-387e-42fb-968f-69304ff0182f","request_id":"req"}}"#
+  #"{"object":"batch","id":"c5ef61b0-387e-42fb-968f-69304ff0182f","model":"studio/text:batch","endpoint":"/v1/chat/completions","completion_window":"24h","maximum_completion_seconds":345600,"maximum_hold_seconds":356400,"created_at":1,"polling_url":"https://never.invalid/path","status":"validating","request_counts":{"total":2,"completed":0,"failed":0},"aipay":{"operation":"ai_batch","usage_event_id":"c5ef61b0-387e-42fb-968f-69304ff0182f","request_id":"req"}}"#
 private let done =
-  #"{"object":"batch","id":"c5ef61b0-387e-42fb-968f-69304ff0182f","model":"studio/text:batch","endpoint":"/v1/chat/completions","completion_window":"24h","created_at":1,"polling_url":"https://never.invalid/path","status":"completed","request_counts":{"total":2,"completed":1,"failed":1},"aipay":{"operation":"ai_batch","usage_event_id":"c5ef61b0-387e-42fb-968f-69304ff0182f","request_id":"req","currency":"USD","cost_uusd":"13","batch_tier_after_prompt_tokens":[0,256]},"delivered":1,"missing":0,"partial":true,"expires_at":2345678901,"results_url":"https://never.invalid"}"#
+  #"{"object":"batch","id":"c5ef61b0-387e-42fb-968f-69304ff0182f","model":"studio/text:batch","endpoint":"/v1/chat/completions","completion_window":"24h","maximum_completion_seconds":345600,"maximum_hold_seconds":356400,"created_at":1,"polling_url":"https://never.invalid/path","status":"completed","request_counts":{"total":2,"completed":1,"failed":1},"aipay":{"operation":"ai_batch","usage_event_id":"c5ef61b0-387e-42fb-968f-69304ff0182f","request_id":"req","currency":"USD","cost_uusd":"13","batch_tier_after_prompt_tokens":[0,256]},"delivered":1,"missing":0,"partial":true,"expires_at":2345678901,"results_url":"https://never.invalid"}"#
 private let page =
   #"{"object":"list","batch_id":"c5ef61b0-387e-42fb-968f-69304ff0182f","data":[{"index":0,"custom_id":"row-1","response":{"status_code":200,"body":{"object":"chat.completion","model":"studio/text:batch","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}},"error":null,"aipay":{"display_share_uusd":"13"}}],"has_more":true,"next_cursor":"1","expires_at":2345678901}"#
 private let end =
@@ -27,7 +27,13 @@ private func batchParams() throws -> BatchParams {
 
 final class BatchTests: XCTestCase {
   func testReservation() {
-    let info = BatchInfo(raw: .object(["reservation": .object(["charge_cap": .string("batch_hold")])]))
+    let info = BatchInfo(raw: .object([
+      "maximum_completion_seconds": .number(345600), "maximum_hold_seconds": .number(356400),
+      "reservation": .object(["charge_cap": .string("batch_hold")])
+    ]))
+    XCTAssertEqual(info.maximumCompletionSeconds, 345600)
+    XCTAssertEqual(info.maximumHoldSeconds, 356400)
+    XCTAssertNil(BatchInfo(raw: .object([:])).maximumHoldSeconds)
     XCTAssertEqual(info.reservation?["charge_cap"]?.stringValue, "batch_hold")
   }
 
@@ -40,12 +46,15 @@ final class BatchTests: XCTestCase {
     let job = try await client.batches.create(batchParams())
     XCTAssertEqual(job.requestKeys?.idempotencyKey, "once")
     XCTAssertEqual(job.status, .validating)
+    XCTAssertEqual(job.maximumCompletionSeconds, 345600)
+    XCTAssertEqual(job.maximumHoldSeconds, 356400)
     XCTAssertNil(job.aipay.costUUsd)
     let sent = try XCTUnwrap(http.requests.first)
     XCTAssertEqual(JSONValue.parse(try XCTUnwrap(sent.body)), JSONValue.parse(Data(wave.utf8)))
     XCTAssertEqual(sent.headers["Idempotency-Key"], "once")
     XCTAssertNil(sent.headers["Replay-Key"])
     let ready = try await client.batches.retrieve(job.id)
+    XCTAssertEqual(ready.maximumHoldSeconds, 356400)
     XCTAssertEqual(ready.aipay.costUUsd, "13")
     XCTAssertEqual(ready.aipay.batchTierAfterPromptTokens, [0, 256])
     XCTAssertEqual(ready.partial, true)

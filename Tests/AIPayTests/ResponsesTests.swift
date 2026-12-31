@@ -117,6 +117,19 @@ final class ResponsesTests: XCTestCase {
     XCTAssertEqual(inferenceModel(variant + ":online", tee: true, chat: true), variant)
   }
 
+  func testInputVideo() async throws {
+    let http = MockTransport([{ jsonResponse(200, original) }])
+    let part = ResponsesParams.inputVideo(
+      url: "https://youtu.be/A23456789_B", startOffset: "2.25s", endOffset: "7.25s", fps: 1.5, processing: "static")
+    let input: JSONValue = [["role": "user", "content": [part]]]
+    let p = ResponsesParams(model: "vendor/model", input: input, maxOutputTokens: 128)
+    _ = try await makeClient(http, options: .init()).responses.create(p)
+    let body = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.first?.body)))
+    XCTAssertEqual(body["input"], input)
+    XCTAssertEqual(part, ["type": "input_video", "video_url": "https://youtu.be/A23456789_B", "start_offset":"2.25s","end_offset":"7.25s","fps":1.5,"processing":"static"])
+    XCTAssertEqual(ResponsesParams.inputVideo(url: "u"), ["type": "input_video", "video_url": "u"])
+  }
+
   func testWire() async throws {
     let http = MockTransport([{ jsonResponse(200, original) }])
     let value = try await makeClient(http, options: .init(autoReplayKey: true)).responses.create(params())

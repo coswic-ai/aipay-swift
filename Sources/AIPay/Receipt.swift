@@ -49,6 +49,15 @@ public struct AIPayReceipt: Sendable, Equatable {
   /// The selected threshold, zero for base rates and nil when no tier applies.
   public var priceTierAfterPromptTokens: Int? { raw["price_tier_after_prompt_tokens"]?.intValue }
   public var appliedMaxOutputTokens: Int? { raw["applied_max_output_tokens"]?.intValue }
+  /// Automatic duration in seconds from each start when the server supplied the end.
+  public var videoSecondsLimit: Int? { raw["video_seconds_limit"]?.intValue }
+  /// How to cover a longer video when an automatic duration applies.
+  public var videoSecondsHint: String? { raw["video_seconds_hint"]?.stringValue }
+  public var responseRepaired: Bool { raw["response_healing"]?.stringValue == "repaired" }
+  public var compressionWarning: String? { raw["context_compression"]?["warning"]?.stringValue }
+  public var compressionContextTokens: Int? { raw["context_compression"]?["context_tokens"]?.intValue }
+  /// The limit that cut a long JSON response short, if any (time_limit or output_size_limit).
+  public var cutReason: String? { raw["cut_reason"]?.stringValue }
   /// Three compatibility fields: equal to `referenceBaseUUsd`, `aipayMarkupUUsd` and
   /// `appServiceFeeUUsd`. `providerCostUUsd` is the pricing reference base, not the upstream's cost.
   public struct Breakdown: Sendable, Equatable {

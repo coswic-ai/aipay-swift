@@ -177,7 +177,10 @@ final class ClientTests: XCTestCase {
           .text("What is in this picture?"),
           .imageURL("data:image/png;base64,AAAA", detail: "low"),
           .inputAudio(data: "UklGRg==", format: "wav"),
+          .inputAudio(data: "GkXfow==", format: "webm"),
+          .videoURL("data:video/quicktime;base64,AAAAEGZ0eXBxdCAgAAAAAA=="),
           .videoURL("data:video/mp4;base64,AAAAEGZ0eXBpc29tAAAAAA=="),
+          .videoClip(url: "https://youtu.be/A23456789_B", startOffset: "2.25s", endOffset: "7.25s", fps: 1.5, processing: "static"),
           .file(fileData: "data:application/pdf;base64,JVBERi0=", filename: "a.pdf"),
         ])
       ])
@@ -191,7 +194,10 @@ final class ClientTests: XCTestCase {
         ["type": "text", "text": "What is in this picture?"],
         ["type": "image_url", "image_url": ["url": "data:image/png;base64,AAAA", "detail": "low"]],
         ["type": "input_audio", "input_audio": ["data": "UklGRg==", "format": "wav"]],
+        ["type": "input_audio", "input_audio": ["data": "GkXfow==", "format": "webm"]],
+        ["type": "video_url", "video_url": ["url": "data:video/quicktime;base64,AAAAEGZ0eXBxdCAgAAAAAA=="]],
         ["type": "video_url", "video_url": ["url": "data:video/mp4;base64,AAAAEGZ0eXBpc29tAAAAAA=="]],
+        ["type": "video_url", "video_url": ["url": "https://youtu.be/A23456789_B", "start_offset":"2.25s","end_offset":"7.25s","fps":1.5,"processing":"static"]],
         ["type": "file", "file": ["file_data": "data:application/pdf;base64,JVBERi0=", "filename": "a.pdf"]],
       ])
     XCTAssertEqual(body["modalities"], ["text", "audio"])
@@ -593,6 +599,20 @@ final class ClientTests: XCTestCase {
     }
   }
 
+  func testExtractionOptions() async throws {
+    let transport = MockTransport { _, _ in jsonResponse(200, completionJSON) }
+    var params = basicParams
+    params.provider = ProviderOptions(
+      scaledownEntities: ["code": "Inventory label", "supplier": "供應商"], dataCollection: "deny"
+    )
+    _ = try await makeClient(transport).chat.completions.create(params)
+    let body = try XCTUnwrap(transport.requests(path: "/v1/chat/completions").first?.json)
+    XCTAssertEqual(body["provider"]?["data_collection"], "deny")
+    let fields = body["provider"]?["options"]?["scaledown"]?["entities"]
+    XCTAssertEqual(fields?["supplier"], "供應商")
+    XCTAssertEqual(fields?["code"], "Inventory label")
+  }
+
   func testServerTokenQuoteCarriesOptionsWithoutCatalogRequest() async throws {
     let transport = MockTransport { request, _ in
       if request.json?["max_completion_tokens"]?.intValue == 37 {
@@ -656,6 +676,58 @@ final class ClientTests: XCTestCase {
     XCTAssertEqual(receipt.audioInputPricing?.cacheUsdPerMillionTokens, "0.3")
     XCTAssertEqual(receipt.audioInputItemized, false)
     XCTAssertNil(AIPayReceipt(json: [:]).audioInputItemized)
+  }
+
+  func testTextPluginWireAndReceipt() throws {
+    let options: [TextPlugin] = [.contextCompression(enabled: false), .responseHealing()]
+    var chat = ChatParams(model: "test/model", messages: [.user("JSON")])
+    chat.textPlugins = options
+    chat.fileParser = FileParserPlugin(engine: .native)
+    let decoder = JSONDecoder()
+    let data = try JSONEncoder().encode(ChatRequestBody(params: chat, stream: false))
+    let wire = try decoder.decode(JSONValue.self, from: data)
+    XCTAssertEqual(wire["plugins"]?.arrayValue?.count, 3)
+    XCTAssertEqual(wire["plugins"]?.arrayValue?[1]["enabled"]?.boolValue, false)
+    XCTAssertEqual(wire["plugins"]?.arrayValue?[2]["id"]?.stringValue, "response-healing")
+    var responses = ResponsesParams(model: "test/model", input: "JSON")
+    responses.plugins = chat.fileParser?.plugins
+    responses.textPlugins = options
+    let response = try decoder.decode(JSONValue.self, from: responses.body(stream: false))
+    XCTAssertEqual(response["plugins"], wire["plugins"])
+    var messages = MessagesParams(model: "test/model", messages: [["role": "user", "content": "JSON"]], maxTokens: 30)
+    messages.plugins = [.responseHealing()]
+    messages.transforms = []
+    let native = try decoder.decode(JSONValue.self, from: messages.body(stream: true))
+    XCTAssertEqual(native["transforms"], .array([]))
+    XCTAssertEqual(native["plugins"]?.arrayValue?.first?["id"]?.stringValue, "response-healing")
+    chat.textPlugins = nil
+    chat.transforms = [.middleOut]
+    let alias = try decoder.decode(JSONValue.self, from: JSONEncoder().encode(ChatRequestBody(params: chat, stream: false)))
+    XCTAssertEqual(alias["transforms"], .array([.string("middle-out")]))
+    let receipt = AIPayReceipt(json: ["response_healing": "repaired", "context_compression": ["context_tokens": 8192, "warning": "middle"]])
+    let model = try XCTUnwrap(ModelInfo(json: ["id": "test", "aipay": [
+      "response_healing": ["supported": true, "stream": false, "max_bytes": 1000000],
+      "context_compression": ["supported": true, "context_tokens": 8192, "default_enabled": true]
+    ]]))
+    XCTAssertTrue(model.supportsResponseHealing)
+    XCTAssertEqual(model.responseHealingMaxBytes, 1000000)
+    XCTAssertTrue(model.supportsContextCompression)
+    XCTAssertTrue(model.contextCompressionDefault)
+    XCTAssertEqual(model.compressionContextTokens, 8192)
+    XCTAssertFalse(try XCTUnwrap(ModelInfo(json: ["id": "old"])).supportsResponseHealing)
+    XCTAssertTrue(receipt.responseRepaired)
+    XCTAssertEqual(receipt.compressionContextTokens, 8192)
+    XCTAssertEqual(receipt.compressionWarning, "middle")
+  }
+
+  func testPartialLongAnswerReceipt() {
+    XCTAssertNil(AIPayReceipt(json: [:]).videoSecondsLimit)
+    XCTAssertNil(AIPayReceipt(json: [:]).videoSecondsHint)
+    XCTAssertEqual(AIPayReceipt(json: ["video_seconds_hint": "Lower fps."]).videoSecondsHint, "Lower fps.")
+    XCTAssertEqual(AIPayReceipt(json: ["video_seconds_limit": 9]).videoSecondsLimit, 9)
+    XCTAssertNil(AIPayReceipt(json: [:]).cutReason)
+    XCTAssertEqual(AIPayReceipt(json: ["cut_reason": "time_limit"]).cutReason, "time_limit")
+    XCTAssertEqual(AIPayReceipt(json: ["cut_reason": "output_size_limit"]).cutReason, "output_size_limit")
   }
 
   func testWholePromptPricesRequireServerQuote() async throws {

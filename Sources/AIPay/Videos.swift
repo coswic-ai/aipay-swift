@@ -94,8 +94,21 @@ public struct VideoInfo: Sendable, Equatable {
     public var generateAudio: Bool? { raw["generate_audio"]?.boolValue }
     public var priceKey: String? { raw["price_key"]?.stringValue }
     public var retailPerMillionUUsd: String? { raw["retail_per_million_uusd"]?.stringValue }
+    /// Maximum output tokens keyed by duration in seconds. Empty for the time meter.
+    public var maxOutputTokensByDuration: [Int: Int] {
+      var limits: [Int: Int] = [:]
+      for (key, value) in raw["max_output_tokens_by_duration"]?.objectValue ?? [:] {
+        if let seconds = Int(key), seconds > 0, String(seconds) == key,
+          let limit = value.intValue, limit > 0 {
+          limits[seconds] = limit
+        }
+      }
+      return limits
+    }
   }
   public let raw: JSONValue
+  /// "millisecond" or "token". Preserve unknown units without guessing their price.
+  public var quantityUnit: String? { raw["quantity_unit"]?.stringValue }
   public var maximumPromptBytes: Int? { raw["maximum_prompt_bytes"]?.intValue }
   public var maximumMediaBytes: Int? { raw["maximum_media_bytes"]?.intValue }
   public var supportedDurations: [Int] {

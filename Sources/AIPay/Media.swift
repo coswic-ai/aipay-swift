@@ -503,6 +503,18 @@ public struct ImageEndpointPricing: Sendable, Equatable {
   }
 }
 
+public struct TranscriptionTokenLimits: Sendable, Equatable {
+  public let input: Int
+  public let output: Int
+}
+
+/// Complete price for the indicated mode, including any surcharge.
+public struct TranscriptionAlternateRate: Sendable, Equatable {
+  public let condition: String
+  public let referencePerMillionMsUUsd: String
+  public let retailPerMillionMsUUsd: String
+}
+
 public struct TranscriptionInfo: Sendable, Equatable {
   public let raw: JSONValue
   public var audioFormats: [String] { raw["audio_formats"]?.arrayValue?.compactMap { $0.stringValue } ?? [] }
@@ -510,11 +522,28 @@ public struct TranscriptionInfo: Sendable, Equatable {
   public var timestampGranularities: [String] { raw["timestamp_granularities"]?.arrayValue?.compactMap { $0.stringValue } ?? [] }
   public var diarize: Bool { raw["diarize"]?.boolValue == true }
   public var defaultLanguage: String? { raw["default_language"]?.stringValue }
+  public var tokenLimits: TranscriptionTokenLimits? {
+    guard let limits = raw["token_limits"],
+          let input = limits["input"]?.intValue, input > 0,
+          let output = limits["output"]?.intValue, output > 0 else { return nil }
+    return TranscriptionTokenLimits(input: input, output: output)
+  }
+  public var alternateRate: TranscriptionAlternateRate? {
+    guard let rate = raw["alternate_rate"], let condition = rate["when"]?.stringValue,
+          let reference = rate["reference_per_million_ms_uusd"]?.stringValue, isDigits(reference),
+          let retail = rate["retail_per_million_ms_uusd"]?.stringValue, isDigits(retail) else { return nil }
+    return TranscriptionAlternateRate(condition: condition,
+      referencePerMillionMsUUsd: reference, retailPerMillionMsUUsd: retail)
+  }
   public var promptAllowed: Bool? { raw["prompt_allowed"]?.boolValue }
   public var maximumKeyterms: Int { raw["maximum_keyterms"]?.intValue ?? 0 }
   public var maximumKeytermCharacters: Int { raw["maximum_keyterm_characters"]?.intValue ?? 0 }
   public var maximumAudioBytes: Int? { raw["maximum_audio_bytes"]?.intValue }
   public var maximumAudioSeconds: Int? { raw["maximum_audio_seconds"]?.intValue }
+  public var recommendedSegmentSeconds: Int? {
+    guard let seconds = raw["recommended_segment_seconds"]?.intValue, seconds > 0 else { return nil }
+    return seconds
+  }
 }
 
 extension ModelInfo {

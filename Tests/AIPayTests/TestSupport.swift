@@ -97,7 +97,7 @@ let modelsJSON = #"""
       "default_max_output_tokens":1024,"hard_max_output_tokens":4096,
       "currency":"USD","pricing_version":1,"effective_from":"2026-01-01T00:00:00Z",
       "input_modalities":["text","image"],"output_modalities":["text"],
-      "capabilities":{"tool_choice_modes":["auto","function"],"messages_api":{"tool_choice_modes":["auto","tool"],"endpoint":"/v1/messages","stream":true,"text_documents":true,"citations":"if_returned"},"inputs":["text","image"],"outputs":["text"],"parameters":{"tools":true,"tool_choice":true,"parallel_tool_calls":false,"response_format_json_object":true,"response_format_json_schema":false,"logprobs":false,"top_logprobs":false}}}},
+      "capabilities":{"image_limits":{"maximum_images":100,"maximum_side_pixels":8000,"maximum_request_decoded_bytes":20971520,"maximum_decoded_bytes_per_image":5242880},"tool_choice_modes":["auto","function"],"messages_api":{"tool_choice_modes":["auto","tool"],"endpoint":"/v1/messages","stream":true,"text_documents":true,"citations":"if_returned"},"inputs":["text","image"],"outputs":["text"],"parameters":{"tools":true,"tool_choice":true,"parallel_tool_calls":false,"response_format_json_object":true,"response_format_json_schema":false,"logprobs":false,"top_logprobs":false}}}},
     {"id":"fake/embed","object":"model","aipay":{"operation":"embeddings","availability":{"status":"unavailable","reason":"upstream_down"},"prices_per_million_uusd":{"in_tok":"20000"}}}
   ]}
   """#

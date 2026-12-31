@@ -7,7 +7,7 @@ final class ModelsTests: XCTestCase {
   func testListParsesTheCatalogWithoutTheUsersToken() async throws {
     let quoted = modelsJSON.replacingOccurrences(
       of: #""hard_max_output_tokens":4096"#,
-      with: #""hard_max_output_tokens":4096,"extra_output_tokens_reserved":8192,"image_input":{"input_tokens_reserved":100000,"maximum_images":8,"maximum_decoded_bytes_per_image":5242880,"reservation":"content_estimate","meter":"prompt_tokens","max_input_tokens_reserved":100000,"estimate":{"small_max_side_pixels":64,"small_image_tokens":175,"tile_side_pixels":2048,"tokens_per_tile":4262,"initial_multiplier":2}}"#)
+      with: #""hard_max_output_tokens":4096,"extra_output_tokens_reserved":8192,"native_pdf_input":{"maximum_files":20},"audio_input":{"maximum_clips":20,"formats":["wav","m4a","webm"]},"video_input":{"youtube":true,"sampling":{"max_fps":24,"processing":["static","agentic"]},"maximum_videos":10,"formats":["mp4","mov","webm"]},"image_input":{"input_tokens_reserved":100000,"maximum_images":100,"maximum_decoded_bytes_per_image":5242880,"reservation":"content_estimate","meter":"prompt_tokens","max_input_tokens_reserved":100000,"estimate":{"small_max_side_pixels":64,"small_image_tokens":175,"tile_side_pixels":2048,"tokens_per_tile":4262,"initial_multiplier":2}}"#)
     let transport = MockTransport([{ jsonResponse(200, quoted) }])
     let models = try await makeClient(transport).models.list()
     XCTAssertEqual(models.map(\.id), ["fake/fake-mini", "fake/embed"])
@@ -26,6 +26,19 @@ final class ModelsTests: XCTestCase {
     XCTAssertEqual(chat.hardMaxOutputTokens, 4096)
     XCTAssertEqual(chat.extraOutputTokensReserved, 8192)
     XCTAssertEqual(chat.imageInputReservationLimit, 100000)
+    XCTAssertEqual(chat.maximumInputImages, 100)
+    XCTAssertEqual(chat.maximumInputImageSidePixels, 8000)
+    XCTAssertEqual(chat.maximumAudioClips, 20)
+    XCTAssertEqual(chat.maximumNativePDFs, 20)
+    XCTAssertEqual(chat.maximumInputVideos, 10)
+    XCTAssertTrue(chat.youtubeInput)
+    XCTAssertEqual(chat.videoProcessingModes, ["static", "agentic"])
+    XCTAssertEqual(chat.maximumVideoFPS, 24)
+    XCTAssertFalse(models[1].youtubeInput)
+    XCTAssertEqual(chat.audioInputFormats, ["wav", "m4a", "webm"])
+    XCTAssertEqual(chat.videoInputFormats, ["mp4", "mov", "webm"])
+    XCTAssertNil(models[1].maximumInputImages)
+    XCTAssertNil(models[1].maximumAudioClips)
     XCTAssertEqual(chat.imageInputEstimate?.smallImageTokens, 175)
     XCTAssertEqual(chat.imageInputEstimate?.tokensPerTile, 4262)
     XCTAssertEqual(chat.imageInputEstimate?.initialMultiplier, 2)

@@ -11,6 +11,20 @@ public struct ResponsesParams: Sendable {
     set { primary = newValue }
   }
   public var input: JSONValue
+
+  /// Add this content part to a user message. Public watch URLs require ModelInfo.youtubeInput.
+  public static func inputVideo(
+    url: String, startOffset: String? = nil, endOffset: String? = nil,
+    fps: Double? = nil, processing: ChatOpenValue? = nil
+  ) -> JSONValue {
+    var part: [String: JSONValue] = ["type": "input_video", "video_url": .string(url)]
+    if let startOffset { part["start_offset"] = .string(startOffset) }
+    if let endOffset { part["end_offset"] = .string(endOffset) }
+    if let fps { part["fps"] = .number(fps) }
+    if let processing { part["processing"] = .string(processing.rawValue) }
+    return .object(part)
+  }
+
   public var instructions: String?
   public var maxOutputTokens: Int?
   public var store: Bool?
@@ -56,6 +70,8 @@ public struct ResponsesParams: Sendable {
   public var imageConfig: JSONValue?
   public var models: JSONValue?
   public var plugins: JSONValue?
+  public var textPlugins: [TextPlugin]?
+  public var transforms: [TextTransform]?
   public var prompt: JSONValue?
   public var route: JSONValue?
   public var stopServerToolsWhen: JSONValue?
@@ -125,7 +141,8 @@ public struct ResponsesParams: Sendable {
     body["deferred_tools"] = deferredTools
     body["image_config"] = imageConfig
     body["models"] = models
-    body["plugins"] = plugins
+    body["plugins"] = try mergedTextPlugins(plugins, textPlugins)
+    body["transforms"] = transforms.map { .array($0.map { .string($0.rawValue) }) }
     body["prompt"] = prompt
     body["route"] = route
     body["stop_server_tools_when"] = stopServerToolsWhen

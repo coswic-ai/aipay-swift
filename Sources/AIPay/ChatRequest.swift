@@ -54,11 +54,15 @@ public enum ChatContentPart: Sendable, Equatable {
   case text(String)
   /// Image data URL, or a public HTTPS link on a route listing image in httpsInput.
   case imageURL(String, detail: ChatOpenValue? = nil)
-  /// One inline audio clip: base64 without a `data:` prefix. Formats per the model's
-  /// `aipay.audio_input.formats` (currently wav and mp3).
+  /// Base64 without a data URL prefix. Check audioInputFormats and maximumAudioClips.
   case inputAudio(data: String, format: ChatOpenValue)
-  /// One MP4 data URL, or a public HTTPS link on a route listing video in httpsInput.
+  /// Check videoInputFormats for uploads, httpsInput for direct links, youtubeInput for public watch URLs.
   case videoURL(String)
+  /// Use absolute offsets like "5.5s". Only static sampling accepts offsets or fps.
+  case videoClip(
+    url: String, startOffset: String? = nil, endOffset: String? = nil,
+    fps: Double? = nil, processing: ChatOpenValue? = nil
+  )
   /// A PDF data URL or, where httpsInput.pdfEngines permits, a public HTTPS link.
   case file(fileData: String, filename: String? = nil)
   /// A PDF uploaded under the same authorization. Check ModelInfo.fileIdInput.
@@ -73,6 +77,9 @@ extension ChatContentPart: Encodable {
     case promptCacheBreakpoint = "prompt_cache_breakpoint"
     case imageURL = "image_url"
     case videoURL = "video_url"
+    case startOffset = "start_offset"
+    case endOffset = "end_offset"
+    case fps, processing
     case inputAudio = "input_audio"
     case file
     case fileData = "file_data"
@@ -110,6 +117,14 @@ extension ChatContentPart: Encodable {
       try container.encode("video_url", forKey: .type)
       var video = container.nestedContainer(keyedBy: Keys.self, forKey: .videoURL)
       try video.encode(url, forKey: .url)
+    case .videoClip(let url, let start, let end, let fps, let processing):
+      try container.encode("video_url", forKey: .type)
+      var video = container.nestedContainer(keyedBy: Keys.self, forKey: .videoURL)
+      try video.encode(url, forKey: .url)
+      try video.encodeIfPresent(start, forKey: .startOffset)
+      try video.encodeIfPresent(end, forKey: .endOffset)
+      try video.encodeIfPresent(fps, forKey: .fps)
+      try video.encodeIfPresent(processing, forKey: .processing)
     case .inputAudio(let data, let format):
       try container.encode("input_audio", forKey: .type)
       var audio = container.nestedContainer(keyedBy: Keys.self, forKey: .inputAudio)
@@ -481,7 +496,29 @@ public struct ProviderOptions: Sendable, Equatable, Encodable {
     self.dataCollection = dataCollection
     self.tee = tee
   }
+
+  /// Map field names to descriptions for an extraction model.
+  public var scaledownEntities: [String: String]?
+  public init(
+    scaledownEntities: [String: String], requireParameters: Bool? = nil,
+    zdr: Bool? = nil, dataCollection: String? = nil
+  ) {
+    self.init(requireParameters: requireParameters, zdr: zdr, dataCollection: dataCollection)
+    self.scaledownEntities = scaledownEntities
+  }
+
+  public func encode(to encoder: Encoder) throws {
+    var values = encoder.container(keyedBy: CodingKeys.self)
+    try values.encodeIfPresent(requireParameters, forKey: .requireParameters)
+    try values.encodeIfPresent(zdr, forKey: .zdr)
+    try values.encodeIfPresent(dataCollection, forKey: .dataCollection)
+    try values.encodeIfPresent(tee, forKey: .tee)
+    if let scaledownEntities {
+      try values.encode(["scaledown": ["entities": scaledownEntities]], forKey: .scaledownEntities)
+    }
+  }
   enum CodingKeys: String, CodingKey {
+    case scaledownEntities = "options"
     case requireParameters = "require_parameters"
     case zdr
     case dataCollection = "data_collection"
@@ -625,6 +662,9 @@ public struct ChatParams: Sendable, Equatable {
   public var plugins: [WebSearchPlugin]?
   /// Use one file parser without web search. Omit for native or free extraction.
   public var fileParser: FileParserPlugin?
+  /// Can accompany fileParser. Compression is incompatible with hosted tools.
+  public var textPlugins: [TextPlugin]?
+  public var transforms: [TextTransform]?
   public var verbosity: String?
   public var provider: ProviderOptions?
   public var metadata: [String: String]?
@@ -777,25 +817,25 @@ public struct WebSearchPlugin: Sendable, Equatable, Encodable {
   }
 }
 
-/// The JSON body of POST /v1/chat/completions.
-private enum ChatPlugins: Encodable {
-  case search([WebSearchPlugin])
-  case files(FileParserPlugin)
+private struct ChatPlugins: Encodable {
+  let params: ChatParams
 
   func encode(to encoder: any Encoder) throws {
-    switch self {
-    case .search(let web): try web.encode(to: encoder)
-    case .files(let parser): try parser.plugins.encode(to: encoder)
-    }
+    var list = encoder.unkeyedContainer()
+    for value in params.fileParser?.plugins.arrayValue ?? [] { try list.encode(value) }
+    for plugin in params.plugins ?? [] { try list.encode(plugin) }
+    for plugin in params.textPlugins ?? [] { try list.encode(plugin.value) }
   }
 }
+
+/// The JSON body of POST /v1/chat/completions.
 
 struct ChatRequestBody: Encodable {
   let params: ChatParams
   let stream: Bool
 
   private enum Keys: String, CodingKey {
-    case model, models, route, messages, temperature, seed, stop, tools, plugins, logprobs, modalities, audio, stream
+    case model, models, route, messages, temperature, seed, stop, tools, plugins, logprobs, modalities, audio, stream, transforms
     case maxTokens = "max_tokens"
     case maxCompletionTokens = "max_completion_tokens"
     case n, usage, reasoning
@@ -872,8 +912,10 @@ struct ChatRequestBody: Encodable {
       throw EncodingError.invalidValue("plugins", .init(
         codingPath: encoder.codingPath, debugDescription: "Use file parsing and web search in separate requests"))
     }
-    let plugins = params.fileParser.map(ChatPlugins.files) ?? params.plugins.map(ChatPlugins.search)
-    try c.encodeIfPresent(plugins, forKey: .plugins)
+    if params.fileParser != nil || params.plugins != nil || params.textPlugins != nil {
+      try c.encode(ChatPlugins(params: params), forKey: .plugins)
+    }
+    try c.encodeIfPresent(params.transforms, forKey: .transforms)
     try c.encodeIfPresent(params.verbosity, forKey: .verbosity)
     try c.encodeIfPresent(params.provider, forKey: .provider)
     try c.encodeIfPresent(params.metadata, forKey: .metadata)

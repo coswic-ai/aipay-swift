@@ -88,7 +88,7 @@ It does not restrict the route of a future request.
 let client = AIPayClient(baseURL: URL(string: "https://api.aipay.example")!, session: session)
 
 let models = try await client.models.list()  // public catalog, cached up to 30 seconds
-let model = models.first { $0.isChat && $0.isAvailable }!.id
+let model = models.first { $0.isChat && $0.isAvailable && $0.capabilities?.requiredChatParameter == nil && $0.chatImageOutput == nil }!.id
 
 let reply = try await client.chat.completions.create(
   ChatParams(model: model, messages: [.user("Hello")], maxTokens: 256))
@@ -139,7 +139,7 @@ For `billing=megapixel`, send `size` within `pixel_size`, omit `resolution` and 
 
 For batches above `maximum_images_without_edit_ratio`, `batch_resolution` is the default size when listed. At that size, you can edit multiple images without specifying `aspect_ratio` if the first reference is inline. Supply the ratio for an image URL.
 
-Image-only edits require Swift 0.25.0+. Check the published and installed versions before using this feature. Use the example only with `prompt_input=omitted` (`promptInput`) and one allowed reference. Other models require a prompt. Check `maximum_images_with_references` and `maximum_images_without_edit_ratio`. At a size listed in `edit_aspect_ratio_resolutions`, include `aspectRatio` if the first reference is a URL. Omit the resolution to keep the default size.
+Image-only edits require Swift 0.27.0+. Check the published and installed versions before using this feature. Use the example only with `prompt_input=omitted` (`promptInput`) and one allowed reference. Other models require a prompt. Check `maximum_images_with_references` and `maximum_images_without_edit_ratio`. At a size listed in `edit_aspect_ratio_resolutions`, include `aspectRatio` if the first reference is a URL. Omit the resolution to keep the default size.
 
 ```swift
 let result = try await client.images.generate(
@@ -176,6 +176,14 @@ For transcription choose a model that accepts WAV. Use standard base64 without a
 
 For a recording with technical terms, you can use the following call in place of the basic transcription above. Each separate request can incur a charge.
 
+To read pricing and segment hints in typed fields, check for a published and installed Swift 0.32.0 or later. On earlier versions use the JSON from `GET /v1/models`.
+
+Check `aipay.audio_transcription` for pricing on every model. Check `maximum_audio_seconds` before upload. For continuous speech, split at `recommended_segment_seconds` when listed (540 means about 9 minutes). Give each segment a new `Idempotency-Key`. A longer recording may produce a successful but incomplete transcript. When `maximum_keyterms` is zero, omit `keyterms`. Use `prompt` for context if `prompt_allowed` is true.
+
+With `token_limits`, the service reserves up to both limits. When funds are tight, a route with a known token rate can reduce the input hold using the audio length and UTF-8 text size while reserving the full output. Actual input and output tokens are billed at `in_tok` and `out_tok`. Seconds show the file length only. A total above the hold returns HTTP 422 with no transcript or charge. With duration pricing, compare `alternate_rate.when` to the options you send. A prompt selects `prompted`, a nonempty term list selects `keyterms`, and `language=multi` selects `multilingual`. When the condition matches, `alternate_rate.retail_per_million_ms_uusd` includes the whole price per million milliseconds. Do not add the base price. Use `multi` only when the catalog lists that mode.
+
+On versions exposing `audioTranscription`, read `tokenLimits`, `alternateRate?.condition` and `alternateRate?.retailPerMillionMsUUsd`. Pass `language: "multi"` to `create` for mixed-language audio on models where `alternate_rate.when` is `multilingual`. The result can include `inputTokens`, `outputTokens` and `totalTokens`. When a field is unavailable in your SDK, check the raw catalog and use the receipt for the charge.
+
 Read `aipay.audio_transcription` in `GET /v1/models` first. Include `prompt` only when `prompt_allowed` is true. A model with `prompt_allowed: false` transcribes the audio at the base rate without a prompt or keyterms. For this example choose a model with `diarize` enabled, `word` in `timestamp_granularities`, `maximum_keyterms` of at least 1 and `maximum_keyterm_characters` of at least 6. Omit individual options when unsupported. Request `verbose_json` to see timestamps or speaker IDs.
 
 ```swift
@@ -188,6 +196,18 @@ let timed = try await client.audio.transcriptions.create(
 Look for `start` and `end` in `words`. The first speaker ID can be 0. Several people may share a label, so do not count labels to determine how many people spoke. Read `speaker` even if `speaker_label` is absent. For segment times choose `segment` when listed and read `segments`. If provided, `confidence` and `languageConfidence` score the transcript and language from 0 to 1. In `entities`, `start_char` is zero-based and `end_char` is exclusive. Empty arrays and `diarize` set to false count as omitted.
 
 Media calls send one POST. On a 401 they return the error without automatically renewing the token or resending the request. Before a media call, generate and securely save your own `idempotencyKey` and `replayKey` with the original payload. A timeout or cancellation can occur after charging, before the SDK can give you the generated keys. Check the original outcome before sending anything else.
+
+### Long answers in one response
+
+Check that 0.32.0 or later has been published and installed before using the typed receipt field.
+
+Read `aipay.hard_max_output_tokens` for your model in `GET /v1/models`. For example, set `maxTokens` to 32,000 in Chat if the model allows that much. An omitted limit keeps the usual default. For longer text answers with an inline image, PDF, recording or video, set an explicit output limit. The first input estimate and the output must fit together. Linked files, unknown durations and full-window reservations may leave no extra room. The context or available budget can reduce a larger request. Check the `x-aipay-max-tokens-applied` response header over HTTP.
+
+If you omit the output limit, read `aipay.default_max_output_tokens` or `aipay.stream_default_max_output_tokens`. Text replies without automatic reasoning normally allow 8,192 tokens. Reasoning models normally allow 8,192 for JSON and 16,384 for streaming, including inline attachments whose input size can be estimated. Check the model’s defaults and context limit. If the higher default does not fit the budget, AI Pay tries the previous default. This does not count as reducing a limit you requested. Log probabilities and models with audio or image output keep their own defaults.
+
+Streaming shares one 600-second default deadline across model attempts and built-in tools. A shorter configured limit or the settlement reserve can end it sooner. During a service update, an active stream has at most 285 seconds from the stop signal. Set the client’s total timeout above ten minutes and keep reading until the final event.
+
+If `reply.aipay.cutReason` is `time_limit` or `output_size_limit`, keep the partial answer. Show the charge and check the receipt note for estimated usage. A model can also stop at its own token limit without setting this field. Avoid an automatic paid retry. For slow answers use streaming.
 
 ## 4. Request keys and retries
 
@@ -267,11 +287,56 @@ let vector = try await client.embeddings.create(model: model, input: "May weathe
 Keep the original request keys and exactly the same content. For 429, wait for Retry-After. For 409 in_flight, wait until the first upload is no longer running before checking the same keys. A new key can start a second paid call. Do not automatically retry an unknown outcome.
 
 
-### Ask about an MP4
+### Trim long conversations and repair JSON (0.32.0)
+
+Select an available chat model advertising `aipay.context_compression.supported`, `aipay.response_healing.supported` and `aipay.capabilities.parameters.response_format_json_object` in `GET /v1/models`. Check `default_enabled` and `context_tokens`. On supported models with a context of 8,192 tokens or less, trimming is on by default. The router may remove messages or attachments from the middle. Keep important material at the beginning or end. Near a limit the hold can cover the full window plus output. You pay for measured use.
+
+```swift
+var params = ChatParams(model: model, messages: [.user("Return a JSON object with a boolean ok.")])
+params.maxTokens = 64
+params.responseFormat = .jsonObject
+params.textPlugins = [.contextCompression(), .responseHealing()]
+let answer = try await client.chat.completions.create(params)
+```
+
+On the receipt, check `responseRepaired`, `compressionWarning` and `compressionContextTokens`. In Responses use `textPlugins`. In Messages use `plugins`.
+
+Read `aipay.context_compression` for a warning and window size. Use `enabled: false` for exact recall or the legacy `transforms: []`. Do not send `transforms` with `context-compression`. With search or hosted tools, AI Pay sends the conversation intact. When it cannot safely trim a long input or reserve the whole window, it also disables trimming and applies ordinary limits. Summarize older turns if the request is too long. Batch requests reject both plugins.
+
+Only a completed non-streaming JSON answer up to 1,000,000 bytes is eligible for syntax repair. Valid JSON, ambiguous answers and length-limited answers stay unchanged. Boolean and null values keep their meaning. A changed answer has `aipay.response_healing` set to `repaired`. Check your schema yourself. The plugin incurs no additional charge.
+
+### Ask about a public YouTube clip (0.32.0)
+
+Pick an available model with `aipay.video_input.youtube=true` in `GET /v1/models`. Check `aipay.video_input.sampling` for `static` and `max_fps` of at least 2. For Responses also check `aipay.capabilities.responses_api`. The upstream provider retrieves the public video. Never send private links or credentials. Links cannot be used with zero data retention. This example sends a paid request.
+
+Check `youtubeInput`, `videoProcessingModes` and `maximumVideoFPS` on the selected model. Read `videoSecondsLimit` on the receipt when AI Pay supplies the end.
+
+```swift
+let url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+var params = ChatParams(model: videoID, messages: [
+  .user([
+    .text("Which animal is in the background?"),
+    .videoClip(url: url, startOffset: "2s", endOffset: "7s", fps: 2, processing: "static")
+  ])
+])
+params.maxTokens = 128
+let answer = try await client.chat.completions.create(params)
+// For Responses, put this part in a user message in input.
+let inputVideo = ResponsesParams.inputVideo(
+  url: url, startOffset: "2s", endOffset: "7s", fps: 2, processing: "static"
+)
+```
+
+The offsets are absolute seconds from the beginning. Use timing fields because AI Pay strips sharing and time parameters. For static YouTube links without `end_offset`, read `aipay.video_seconds_limit` in the result or receipt. It is a duration from each start and can be shorter than the video. If the hold fails with 422, try a shorter range. Where `agentic` is listed, omit offsets and `fps` and allow the full input hold. For direct MP4 links, check `aipay.https_input.modalities` separately.
+
+Public replays shared as `youtube.com/live/` also work. For longer videos, lower `fps` (for example to 0.2 for one frame every five seconds) or split the request into clips. See `aipay.video_seconds_hint` on a receipt with an automatic limit. Read `videoSecondsHint` in the SDK. If the error reason is `video_unreadable`, the hold has been released. Check that the video plays without signing in and the start is within its duration before trying again.
+
+### Ask about an inline video
 
 Use a chat model with video in aipay.capabilities.inputs and aipay.video_input in the live
-catalog. Use its ID and the MP4 bytes encoded as standard base64. Send at most one
-10 MiB clip in a 14 MiB JSON request. When meter is prompt_tokens, the preauthorization
+catalog. Check video_input.formats and maximum_videos. The model may allow a single video or recording per request, including earlier turns. This example uses MP4.
+For mov, use video/mov or video/quicktime. For webm, use video/webm. Each clip
+can be up to 10 MiB decoded, subject to the 14 MiB JSON limit. When meter is prompt_tokens, the preauthorization
 uses text, PDF page count and decoded text, and clip duration to estimate the input, up
 to `max_input_tokens_reserved`. The output hold is added separately. AI Pay uses the larger of the page estimate and the decoded text size for a PDF. It first reserves twice the measured tokens per page or second. If the balance or spending limit is too low, it tries the measured token count once unless a full hold is required. The text allowance stays in place. A missing page count or duration requires the full input allowance.
 Check aipay.capabilities.sampling_parameters for each model before setting seed or another sampling field. A new route may accept attachments and drop a sampling field. Omit fields that are missing from the list.
@@ -281,7 +346,11 @@ pending, unresolved or input-capped requests in the last 24 hours are nonzero an
 would exceed US$10 with this request. It also applies if three distinct users on
 this route reached the charge cap for extra input of that kind in 24 hours. Extra
 output alone does not affect later holds.
-For PDFs check pdf_input.maximum_files or native_pdf_input.maximum_files. For WAV or MP3 check audio_input.
+For PDFs check pdf_input.maximum_files or native_pdf_input.maximum_files. For recordings, use audio_input.formats and maximum_clips. Send each clip as raw base64 with its actual format, such as m4a, aac, webm, ogg or flac, only where listed. Read audioInputFormats and videoInputFormats if available in the installed SDK.
+
+In `/v1/responses`, use one of `input_audio` or `audio_url` per `input_audio` part. For example, `{"type":"input_audio","audio_url":"data:audio/wav;base64,BASE64_AUDIO"}`. Replace `BASE64_AUDIO` with the encoded clip. Use `audio/mpeg` for MP3. HTTP and HTTPS audio links are unsupported. A browser data URL can include a codecs list such as video/webm;codecs=vp8,opus. Responses also accepts audio/x-m4a, audio/x-wav and audio/x-flac. AI Pay sends the standard format with the original bytes. Check the model’s list first.
+
+For GPT-6 Astra, omitted `detail` and `auto` use the original image dimensions. For a large photo, `"detail":"high"` limits processing to 2,500 patches and can reduce cost. [Image sizing guide](https://developers.openai.com/api/docs/guides/images-vision)
 
 ```swift
 var videoParams = ChatParams(model: videoID, messages: [
@@ -423,11 +492,13 @@ Read `GET /v1/models` before sending a paid request. Choose an available chat mo
 
 Use a stable public `https://` URL with a DNS name, printable ASCII and at most `maximum_url_characters` characters (currently 8,192). Do not use credentials, literal IP addresses, internal hosts or sensitive query strings. The upstream service receives and retrieves the link. A fetch may reveal the address to the host, and its contents can change. Use inline data when privacy or exact bytes matter. Links are incompatible with `provider.zdr=true` and an app that requires zero retention. `provider.tee=true` does not protect the external download or PDF conversion.
 
-For a Chat user message, use `image_url.url` for an image, `file.file_data` for a PDF or `video_url.url` for one MP4. For a PDF check `https_input.pdf_engines` and `default_pdf_engine` before choosing an engine. A null default means you must choose one explicitly on Chat or Responses. Only request `mistral-ocr` after confirming the per-page price. Send audio inline.
+For Chat attachments including earlier turns, check aipay.capabilities.image_limits.maximum_images and maximum_side_pixels, native_pdf_input or pdf_input.maximum_files, audio_input.maximum_clips and video_input.maximum_videos. Use one content part per attachment. Allow at most 256 parts per message and 100 attachments per request (up to 100 images at 8,000 px per side, 20 PDFs, 20 recordings or 10 videos, with 20 MiB total decoded). A model can accept fewer.
+
+For a Chat user message, use `image_url.url` for an image, `file.file_data` for a PDF or `video_url.url` for each MP4. For a PDF check `https_input.pdf_engines` and `default_pdf_engine` before choosing an engine. A null default means you must choose one explicitly on Chat or Responses. Only request `mistral-ocr` after confirming the per-page price. Send audio inline.
 
 For Responses check `aipay.capabilities.responses_api` and use `input_image.image_url`, `input_file.file_url` or `input_video.video_url`. For Messages check `aipay.capabilities.messages_api` and use an `image` or PDF `document` block with `source` set to `{"type":"url","url":"https://example.org/report.pdf"}`. Messages has no video block or explicit PDF engine selector. These URLs are placeholders. Replace them with files you are allowed to share.
 
-A linked PDF or video reserves the full `input_tokens_reserved` allowance, plus the output hold and applicable fees. A linked image can use the smaller `max_tokens_per_image` bound when present. Text and other attachments also count. With no smaller bound, the hold can reach the full input allowance. The page hold for a linked OCR document uses `aipay.pdf_input.ocr.maximum_pages_per_file`. Actual usage determines the charge. A successful HTTP response alone does not show that the model understood an attachment.
+A linked PDF or direct MP4 reserves the full `input_tokens_reserved` allowance, plus the output hold and applicable fees. A linked image can use the smaller `max_tokens_per_image` bound when present. Text and other attachments also count. With no smaller bound, the hold can reach the full input allowance. The page hold for a linked OCR document uses `aipay.pdf_input.ocr.maximum_pages_per_file`. Actual usage determines the charge. A successful HTTP response alone does not show that the model understood an attachment.
 
 ## Help the upstream recognize one conversation
 
@@ -474,7 +545,7 @@ let files = result.choices.first?.message.fileAnnotations ?? []
 
 Send one plugin with a user file. For `POST /v1/responses` put `{"type":"input_file","filename":"report.pdf","file_data":"data:application/pdf;base64,…"}` in `input[].content` with the same top-level `plugins`. Keep PDF parsing separate from web search and zero data retention requests. Check the chosen variant before sending a file. The processor runs outside the inference provider.
 
-Check `maximum_files` and `text_input_token_cap` on the selected path. Conversion allows up to two files of 10 MiB decoded each. The whole JSON body including base64 and history must fit in 14 MiB. The initial hold covers model usage and any OCR pages. The service counts pages in ordinary, compressed and incrementally saved files. An encrypted or unreadable index can require a hold for 1,000 pages per file. If this exceeds your budget, use free text extraction for selectable text or save a fresh standard PDF. A request over that limit or without a safe upper bound stops before a hold. A converter may charge again on a follow-up. Check the actual receipt and keep the original request keys for uncertain outcomes.
+Check `maximum_files` and `text_input_token_cap` on the selected path. Conversion allows up to 20 files of 10 MiB decoded each. The whole JSON body including base64 and history must fit in 14 MiB. The initial hold covers model usage and any OCR pages. The service counts pages in ordinary, compressed and incrementally saved files. An encrypted or unreadable index can require a hold for 1,000 pages per file. If this exceeds your budget, use free text extraction for selectable text or save a fresh standard PDF. A request over that limit or without a safe upper bound stops before a hold. A converter may charge again on a follow-up. Check the actual receipt and keep the original request keys for uncertain outcomes.
 
 For Chat reuse, keep the original user file, the assistant reply including complete `type: "file"` entries from `message.annotations` and the new user question. The default converter can reuse intact annotations. To keep using OCR, select it explicitly on each request. During streaming collect `delta.annotations` and wait for the receipt. Keep the first parsed reply even if later answers omit the file. A hash alone cannot restore a file. The service may omit large or incomplete results. Annotation history has a combined 512 KiB limit. The parser may skip repeat work, but the hold still covers all pages. Protect parsed text and images like the original document. Treat them as untrusted input and never log them. Responses does not return reusable file results.
 
@@ -520,6 +591,19 @@ write or conflicting root controls always fail before a hold.
 A write can cost more than normal input. Check actual reads and writes in usage.
 A cache hit is never guaranteed.
 
+## Extract a field from text
+
+Select an available `model` with `aipay.capabilities.required_chat_parameter` equal to `provider.options.scaledown.entities`. Use a signed-in client. Check the published and installed SDK for this field or use the [HTTP example](https://ai-pay.coswic.ai/docs?lang=en#chat-required). This call is billed.
+
+```swift
+var request = ChatParams(model: model, messages: [.user("A blue box has inventory label ZX712. It is available for inspection.")], maxTokens: 512)
+request.provider = ProviderOptions(scaledownEntities: ["code": "The alphanumeric inventory label."])
+let extraction = try await client.chat.completions.create(request)
+print(extraction.choices.first?.message.content ?? "")
+```
+
+Check the JSON matches against the source. If `required_chat_parameter` is `tools`, supply a function definition and read `message.tool_calls` instead. Validate the name, arguments and permissions before any execution.
+
 ## Submit and retrieve a chat batch
 
 Use Swift 0.14.0 or later. Sign in with
@@ -545,8 +629,14 @@ text even when the byte estimate exceeds the model limit.
 
 If validation fails, `error.details.parameter` identifies the invalid item.
 For example, `requests[17].body.max_tokens` is the 18th item's output limit.
-The completion window is 24 hours. Results
-are encrypted and available for seven days. Batch jobs do not support
+Before sending, check `aipay.batch.maximum_completion_seconds` and
+`aipay.batch.maximum_hold_seconds` in `/v1/models`. Leave `completion_window`
+at `24h` for every model. The model can take up to 24 or 96 hours.
+The wallet hold includes three extra hours for settlement, for a total of
+27 or 99 hours. Read `maximumCompletionSeconds` and `maximumHoldSeconds` on `BatchInfo` or `BatchJob`.
+If the hold expires without a delivered result you pay nothing.
+
+Results are encrypted and available for seven days. Batch jobs do not support
 zero data retention. The upstream batch endpoint does not accept
 `data_collection=deny`. Use a compatible synchronous route for that requirement.
 
@@ -605,8 +695,21 @@ Use Swift 0.11.0 or later. Use a signed-in client with
 row from `GET /v1/models`. Pick a duration in seconds, an aspect ratio and
 one entry in `aipay.video.outputs` for text or frames. For references use
 `aipay.video.reference_outputs`. Review the full price including any image charges.
-Divide `retail_per_million_uusd` by 1,000,000,000 for USD per second. A
-video job retains the output upstream for download and cannot use ZDR.
+Use a published and installed 0.32.0+ release or the HTTP response to check the price unit.
+Read `quantityUnit` (`aipay.video.quantity_unit` over HTTP) before using the selected output price.
+
+- For `millisecond`, divide `retail_per_million_uusd` by 1,000,000,000 for USD per second.
+- For `token`, send a prompt and a listed duration. Under `frame_images`, use a first frame and
+  optionally a last frame only when listed in `supported_frame_images`. These frames are
+  included in the token price. Do not send `input_references`. With a first frame, the video can follow the image’s aspect ratio even if you request another ratio. Use a matching image when the shape matters.
+  Get the limit from
+  `maxOutputTokensByDuration[seconds]` with an integer key.
+  Multiply the limit by `retail_per_million_uusd`, divide by 1,000,000 and round up to a whole µUSD.
+  For example, 50,639 × 3,920,000 / 1,000,000 reserves 198,505 µUSD. Check `aipay.usage.video_token`
+  and `aipay.cost_uusd` on the receipt. The final charge can be lower than the hold.
+
+Skip offers with an unknown unit or a missing limit. Confirm the maximum before the paid call.
+A video job retains the output upstream for download and cannot use ZDR.
 Disclose that the video is AI-generated. The example below uses a model that accepts text alone.
 
 Set `seconds` to an integer and `ratio` to a listed string. Use `modelId`, `priceKey` and `requestKey`
@@ -719,7 +822,7 @@ Do not automatically retry an unknown result. A new key can charge again.
 
 ### Play speech as it arrives
 
-Check that Swift 0.26.0+ is published and installed. This is a separate paid request. Select a character-billed model that offers PCM and save a fresh key as above. Supply your own `queuePCM` function to enqueue each block of little-endian 16-bit mono PCM at the supplied rate in Hz. Use a sendable function or an actor.
+Check that Swift 0.27.0+ is published and installed. This is a separate paid request. Select a character-billed model that offers PCM and save a fresh key as above. Supply your own `queuePCM` function to enqueue each block of little-endian 16-bit mono PCM at the supplied rate in Hz. Use a sendable function or an actor.
 
 ```swift
 var speech = SpeechParams(model: modelId, input: "AI voice test.", responseFormat: "pcm")
@@ -783,7 +886,7 @@ It excludes Safety Retention and never falls back to an unverified endpoint.
 
 ```swift
 let routes = try await client.models.list()
-if let route = routes.first(where: { $0.isChat && $0.supportsZeroDataRetention == true }) {
+if let route = routes.first(where: { $0.isChat && $0.supportsZeroDataRetention == true && $0.capabilities?.requiredChatParameter == nil && $0.chatImageOutput == nil }) {
   var params = ChatParams(model: route.id, messages: [.user("Hello")], maxTokens: 128)
   params.provider = ProviderOptions(zdr: true)
   let result = try await client.chat.completions.create(params)
@@ -1082,7 +1185,7 @@ let choice = image.aipay.imagePricing
 
 Check `imagePricing` on the receipt. `qualitySelectedByAIPay` and `resolutionSelectedByAIPay` identify automatic choices. An explicit quality never decreases. With `basis=invoice`, some or all token counts may be unavailable. Use the billed total. Do not add `unallocatedPromptTokens` again.
 
-### Check sound prices and video limits (Swift 0.24.0)
+### Check sound prices and video limits (Swift 0.27.0)
 
 Read `aipay.audio_input_pricing` from the live model list before sending audio. Rates are USD decimal strings. A rate per minute uses the billed seconds. The video limit applies to the entire prompt, including text and history.
 
@@ -1099,7 +1202,7 @@ for model in try await client.models.list() {
 
 If the receipt has `audioInputItemized` set to false, show the combined charge. Do not estimate the split between cached and uncached audio. Use `audioInputPricing` on the receipt for the locked rate.
 
-### Draw and edit a picture in Chat (Swift 0.26.0)
+### Draw and edit a picture in Chat (Swift 0.27.0)
 
 A model that can draw in Chat may add its own instructions. The hold allows up to 2,048 additional input tokens for them, even on text-only turns. You pay for actual usage. Keep the estimated input below `aipay.input_token_cap`. Earlier pictures and text share the same context with the next reply. With a long history, AI Pay may lower `max_tokens` to fit. Keep only the turns and pictures the next edit needs.
 
@@ -1130,4 +1233,4 @@ if let row = rows.first(where: { $0.id == approvedModel }),
 
 A stream can deliver several `.images` events. Keep the URLs privately as you go and continue until the receipt. For the separate Images API read `row.imageGeneration` and `row.imagePricing`.
 
-Save the complete data URLs privately on receipt. A retry with the same key returns only the receipt for an image reply. A turn can end without an image. Before an edit, confirm the extra charge for image input and a new reply. Reuse at most eight images of up to 10 MiB each with at most 20 MiB of decoded media in all. When reusing assistant images in Chat, check maximum_edit_body_bytes (32 MiB). Above 14 MiB only the assistant images and any encrypted state on those messages are excluded from the 8 MiB limit. Resize larger pictures before sending. Add a user instruction after the last assistant image. A tool result alone returns HTTP 400 before any charge. Previous pictures appear before new pictures and text. Include each image only once. To ask a different Chat model about the drawing, keep the same history, check for `image` in `aipay.capabilities.inputs` and omit image output settings. The chat price includes `image_out`. For `POST /v1/images`, require `aipay.image_generation` and read pricing and availability from `aipay.image_pricing` when present, otherwise from `aipay`.
+Save the complete data URLs privately on receipt. A retry with the same key returns only the receipt for an image reply. A turn can end without an image. Before an edit, confirm the extra charge for image input and a new reply. Reuse at most 100 images of up to 10 MiB each with at most 20 MiB of decoded media in all. When reusing assistant images in Chat, check maximum_edit_body_bytes (32 MiB). Above 14 MiB only the assistant images and any encrypted state on those messages are excluded from the 8 MiB limit. Resize larger pictures before sending. Add a user instruction after the last assistant image. A tool result alone returns HTTP 400 before any charge. Previous pictures appear before new pictures and text. Include each image only once. To ask a different Chat model about the drawing, keep the same history, check for `image` in `aipay.capabilities.inputs` and omit image output settings. The chat price includes `image_out`. For `POST /v1/images`, require `aipay.image_generation` and read pricing and availability from `aipay.image_pricing` when present, otherwise from `aipay`.

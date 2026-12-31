@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.32.0
+
+- Breaking for exhaustive switches: handle the new `ChatContentPart.videoClip` case.
+- Request `context-compression` and `response-healing` with Chat, Responses or Messages. Preserve explicit `transforms: []`. Read `aipay.context_compression` and `aipay.response_healing` on the receipt.
+
+## 0.31.0
+
+No separate release. Included in 0.32.0.
+
+- Use `.videoClip` in Chat and `ResponsesParams.inputVideo` in Responses. Keep `.videoURL` for a plain URL.
+- Check `aipay.video_input.youtube` and `sampling` before sending a public link. Read `aipay.video_seconds_limit` (`videoSecondsLimit`) for the time allowed when the service supplies an end.
+
+## 0.30.0
+
+No separate release. Included in 0.32.0.
+
+- Expose the optional `cutReason` receipt field for a long JSON answer stopped by the service time or size limit.
+- Check `requiredChatParameter` (`required_chat_parameter` over HTTP) before choosing a chat model. For field extraction, pass field names and descriptions in `ProviderOptions.scaledownEntities` (`provider.options.scaledown.entities`).
+- Read `maximumCompletionSeconds` and `maximumHoldSeconds` on `BatchInfo` or `BatchJob` for the processing and wallet hold limits (`maximum_completion_seconds` and `maximum_hold_seconds` over HTTP).
+
+## 0.29.0
+
+No separate release. Included in 0.32.0.
+
+- Read `quantityUnit` and `maxOutputTokensByDuration` from a video model to check the hold before submitting. Billed tokens on the receipt can be lower.
+
+## 0.28.0
+
+No separate release. Included in 0.32.0.
+
+- Use `tokenLimits`, `alternateRate` and `recommendedSegmentSeconds` on `audioTranscription` to check the price and choose a segment length before uploading.
+
 ## 0.27.0
 
 - Check `defaultLanguage` before transcribing audio. On models that default to English, specify the language for other recordings.
@@ -13,7 +45,7 @@
 
 ## 0.26.0
 
-This version was never released separately. Its changes are included in 0.27.0.
+No separate release. Included in 0.27.0.
 
 - Play speech with `client.audio.speech.stream`. Receive ordered audio blocks, the PCM rate and a final receipt. Receipt-only replays deliver no audio. Existing `create` still returns the complete file.
 - Breaking for exhaustive switches. Handle the new `ChatStreamEvent.images` case.
@@ -22,14 +54,14 @@ This version was never released separately. Its changes are included in 0.27.0.
 
 ## 0.25.0
 
-No separate release. Included in 0.26.0.
+No separate release. Included in 0.27.0.
 
 - Read `tierPrices` for the retail price per output and any edit fee. Check `defaultQuality`, `defaultEditQuality` and limits before choosing a resolution.
 - For image-only edits (`promptInput` is `omitted`), pass `inputReferences` without a prompt.
 
 ## 0.24.0
 
-No separate release. Included in 0.26.0.
+No separate release. Included in 0.27.0.
 
 - Read `audioInputPricing` on the model and receipt for separate sound and cached sound prices. Check `audioInputItemized` before showing a breakdown.
 - For a video request, `videoMaxPromptTokens` limits all inputs together when present.

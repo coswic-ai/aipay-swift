@@ -161,6 +161,15 @@ final class VideoTests: XCTestCase {
     ])
     XCTAssertEqual(info.supportedDurations, [5])
     XCTAssertEqual(info.outputs.first?.generateAudio, false)
+    XCTAssertTrue(info.outputs[0].maxOutputTokensByDuration.isEmpty)
+    XCTAssertNil(info.quantityUnit)
+    let token = VideoInfo(raw: [
+      "quantity_unit": "token",
+      "outputs": [["max_output_tokens_by_duration": ["5": 50639, "10": 100859, "-1": 5, "05": 9]]],
+    ])
+    XCTAssertEqual(token.quantityUnit, "token")
+    XCTAssertEqual(token.outputs[0].maxOutputTokensByDuration, [5: 50639, 10: 100859])
+    XCTAssertEqual(VideoInfo(raw: ["quantity_unit": "future"]).quantityUnit, "future")
     var unsafe = params()
     unsafe.provider = .zeroDataRetention
     XCTAssertThrowsError(try unsafe.body())

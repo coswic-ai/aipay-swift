@@ -202,6 +202,29 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(last.json?["stream_options"], ["include_usage": true])
   }
 
+  func testTranscriptionPricesAndMultilingualInput() async throws {
+    let mixed = try XCTUnwrap(ModelInfo(json: ["id":"m","aipay":["audio_transcription":[
+      "alternate_rate":["when":"multilingual","reference_per_million_ms_uusd":"120000","retail_per_million_ms_uusd":"134400"]
+    ]]])?.audioTranscription)
+    XCTAssertEqual(mixed.alternateRate?.condition, "multilingual")
+    XCTAssertEqual(mixed.alternateRate?.retailPerMillionMsUUsd, "134400")
+    XCTAssertNil(mixed.tokenLimits)
+    let metered = try XCTUnwrap(ModelInfo(json: ["id":"t","aipay":["audio_transcription":[
+      "token_limits":["input":16000,"output":2000], "recommended_segment_seconds":540
+    ]]])?.audioTranscription)
+    XCTAssertEqual(metered.tokenLimits?.input, 16000)
+    XCTAssertEqual(metered.tokenLimits?.output, 2000)
+    XCTAssertEqual(metered.recommendedSegmentSeconds, 540)
+    XCTAssertNil(mixed.recommendedSegmentSeconds)
+    XCTAssertNil(metered.alternateRate)
+    let transport = MockTransport([{
+      jsonResponse(200, #"{"model":"m","aipay":\#(receiptJSON),"text":"Hi","usage":{"type":"duration","seconds":1}}"#)
+    }])
+    _ = try await makeClient(transport).audio.transcriptions.create(
+      model: "m", inputAudio: .init(data: "AQI=", format: "wav"), language: "multi")
+    XCTAssertEqual(transport.requests.first?.json?["language"]?.stringValue, "multi")
+  }
+
   func testTranscriptionOptionsAndSpeakers() async throws {
     let model = try XCTUnwrap(ModelInfo(json: ["id":"m","aipay":["audio_transcription":[
       "timestamp_granularities":["word","segment"],"maximum_keyterms":100,"default_language":"en","diarize":true,"prompt_allowed":true,
