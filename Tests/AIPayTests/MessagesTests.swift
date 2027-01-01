@@ -33,10 +33,63 @@ private func params() -> MessagesParams {
 }
 
 final class MessagesTests: XCTestCase {
+  func testWebPluginAndLocalHints() async throws {
+    let http = MockTransport([{ jsonResponse(200, original) }])
+    var p = MessagesParams(model: "vendor/model", messages: [["role": "user", "content": "look up"]], maxTokens: 128)
+    p.webPlugin = WebSearchPlugin(engine: "exa", maxUses: 1, maxResults: 2, includeDomains: ["example.org"])
+    p.plugins = [.responseHealing(enabled: false)]
+    p.trace = ["trace_id": "local"]
+    p.contextManagement = ["edits": [["type": "clear_thinking_20251015", "keep": "all"]]]
+    p.user = "client"
+    _ = try await makeClient(http).messages.create(p)
+    let body = try XCTUnwrap(http.requests.first?.body.flatMap(JSONValue.parse))
+    XCTAssertEqual(body["trace"], p.trace)
+    XCTAssertEqual(body["context_management"], p.contextManagement)
+    XCTAssertEqual(body["user"], "client")
+    XCTAssertEqual(body["plugins"], [
+      ["id": "web", "engine": "exa", "max_uses": 1, "max_results": 2, "include_domains": ["example.org"]],
+      ["id": "response-healing", "enabled": false],
+    ])
+    XCTAssertNil(body["tools"])
+    p.plugins = nil
+    let stream = try XCTUnwrap(JSONValue.parse(try p.body(stream: true)))
+    XCTAssertEqual(stream["plugins"]?.arrayValue?.count, 1)
+    XCTAssertEqual(stream["trace"], p.trace)
+    XCTAssertEqual(stream["context_management"], p.contextManagement)
+  }
+
+  func testContextEdits() async throws {
+    let counters = #","context_management":{"applied_edits":[{"type":"clear_tool_uses_20250919","cleared_tool_uses":2,"cleared_input_tokens":60}]}}"#
+    var input = params()
+    input.contextManagement = [
+      "edits": [
+        ["type": "clear_thinking_20251015", "keep": "all"],
+        ["type": "clear_tool_uses_20250919", "keep": ["type": "tool_uses", "value": 3]],
+      ],
+    ]
+    let http = MockTransport([{ jsonResponse(200, String(original.dropLast()) + counters) }])
+    let result = try await makeClient(http).messages.create(input)
+    XCTAssertEqual(result.appliedEdits?.first?["cleared_tool_uses"], 2)
+    XCTAssertEqual(http.requests.first?.body.flatMap(JSONValue.parse)?["context_management"], input.contextManagement)
+    let payload = [start, openBlock, change, closeBlock, String(delta.dropLast()) + counters, #"{"type":"message_stop"}"#]
+      .map { "data: \($0)\n\n" }.joined()
+    let sse = MockTransport([{
+      AIPayHTTPResponse(status: 200, headers: ["Content-Type": "text/event-stream"], body: bodyStream([Data(payload.utf8)]))
+    }])
+    let stream = try await makeClient(sse).messages.stream(input)
+    var edits = [JSONValue]()
+    for try await event in stream { edits += event.appliedEdits ?? [] }
+    XCTAssertEqual(edits.count, 1)
+    XCTAssertEqual(edits.first?["cleared_input_tokens"], 60)
+    XCTAssertEqual(sse.requests.first?.body.flatMap(JSONValue.parse)?["context_management"], input.contextManagement)
+  }
+
   func testInlineSystemHistory() async throws {
-    let catalog = JSONValue.parse(Data(#"{"messages_api":{"system_messages":{"forwarding":"provider_dependent","clear_at":["never","next_user_message"],"effort":["low","high"]}}}"#.utf8))
+    let catalog = JSONValue.parse(Data(#"{"messages_api":{"context_management":{"forwarding":"provider_dependent","edits":["clear_tool_uses_20250919"]},"system_messages":{"forwarding":"provider_dependent","clear_at":["never","next_user_message"],"effort":["low","high"]}}}"#.utf8))
     let caps = try XCTUnwrap(ModelCapabilities(json: catalog))
     XCTAssertEqual(caps.messagesSystemForwarding, "provider_dependent")
+    XCTAssertEqual(caps.messagesContextEdits, ["clear_tool_uses_20250919"])
+    XCTAssertNil(ModelCapabilities(json: [:])?.messagesContextEdits)
     XCTAssertEqual(caps.messagesSystemClearAt, ["never", "next_user_message"])
     XCTAssertEqual(caps.messagesSystemEfforts, ["low", "high"])
     XCTAssertNil(ModelCapabilities(json: [:])?.messagesSystemEfforts)

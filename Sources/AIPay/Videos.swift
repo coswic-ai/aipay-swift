@@ -47,6 +47,9 @@ public struct VideoParams: Sendable {
   public var resolution: String
   public var quality: String?
   public var generateAudio: Bool?
+  public var user: String?
+  public var sessionId: String?
+  public var trace: [String: JSONValue]?
   public var seed: Int?
   public var task: String?
   public var frameImages: [VideoFrameImage]?
@@ -65,14 +68,35 @@ public struct VideoParams: Sendable {
   }
 
   func body() throws -> Data {
-    guard (1...600).contains(duration), provider == nil || provider == .denyCollection,
+    try Self.body(
+      model: model, prompt: prompt, duration: duration, aspectRatio: aspectRatio,
+      resolution: resolution, quality: quality, generateAudio: generateAudio, seed: seed,
+      task: task, frameImages: frameImages, inputReferences: inputReferences, provider: provider,
+      size: nil, user: user, sessionId: sessionId, trace: trace
+    )
+  }
+
+  fileprivate static func body(
+    model: String, prompt: String, duration: Int?, aspectRatio: String?,
+    resolution: String?, quality: String?, generateAudio: Bool?, seed: Int?, task: String?,
+    frameImages: [VideoFrameImage]?, inputReferences: [VideoReferenceImage]?,
+    provider: ProviderPrivacy?,
+    size: String?, user: String?, sessionId: String?, trace: [String: JSONValue]?
+  ) throws -> Data {
+    guard duration.map({ (1...600).contains($0) }) ?? true,
+      provider == nil || provider == .denyCollection,
       (seed ?? 0).magnitude <= 9_007_199_254_740_991
     else { throw MediaError.invalidInput }
     var body: [String: JSONValue] = [
       "model": .string(model), "prompt": .string(prompt),
-      "duration": .number(Double(duration)), "aspect_ratio": .string(aspectRatio),
-      "resolution": .string(resolution),
     ]
+    body["duration"] = duration.map { .number(Double($0)) }
+    body["aspect_ratio"] = aspectRatio.map(JSONValue.string)
+    body["resolution"] = resolution.map(JSONValue.string)
+    body["size"] = size.map(JSONValue.string)
+    body["user"] = user.map(JSONValue.string)
+    body["session_id"] = sessionId.map(JSONValue.string)
+    body["trace"] = trace.map(JSONValue.object)
     body["quality"] = quality.map(JSONValue.string)
     body["generate_audio"] = generateAudio.map(JSONValue.bool)
     body["seed"] = seed.map { .number(Double($0)) }
@@ -111,9 +135,14 @@ public struct VideoInfo: Sendable, Equatable {
   public var quantityUnit: String? { raw["quantity_unit"]?.stringValue }
   public var maximumPromptBytes: Int? { raw["maximum_prompt_bytes"]?.intValue }
   public var maximumMediaBytes: Int? { raw["maximum_media_bytes"]?.intValue }
+  public var defaultResolution: String? { raw["default_resolution"]?.stringValue }
+  public var defaultDuration: Int? { raw["default_duration"]?.intValue }
+  public var defaultGenerateAudio: Bool? { raw["default_generate_audio"]?.boolValue }
   public var supportedDurations: [Int] {
     raw["supported_durations"]?.arrayValue?.compactMap(\.intValue) ?? []
   }
+  /// An empty list disables size. With nil, match the tier and ratio exactly.
+  public var supportedSizes: [String]? { raw["supported_sizes"]?.stringArray }
   public var supportedAspectRatios: [String] { raw["supported_aspect_ratios"]?.stringArray ?? [] }
   public var seed: Bool? { raw["seed"]?.boolValue }
   public var generateAudioParameter: Bool? { raw["generate_audio_parameter"]?.boolValue }
@@ -151,7 +180,14 @@ public struct VideoJob: Sendable, Identifiable {
   public let raw: JSONValue
   public var progress: Double? { raw["progress"]?.doubleValue }
   public var expiresAt: Int? { raw["expires_at"]?.intValue }
+  /// Requested or selected duration in seconds.
+  public var duration: Int? { raw["duration"]?.intValue }
+  /// Actual duration of the finished video in milliseconds.
   public var durationMs: Int? { raw["duration_ms"]?.intValue }
+  public var aspectRatio: String? { raw["aspect_ratio"]?.stringValue }
+  public var resolution: String? { raw["resolution"]?.stringValue }
+  public var quality: String? { raw["quality"]?.stringValue }
+  public var generateAudio: Bool? { raw["generate_audio"]?.boolValue }
   public var contentLength: Int? { raw["content_length"]?.intValue }
   public var sha256: String? { raw["sha256"]?.stringValue }
 }
@@ -228,13 +264,39 @@ extension AIPayClient {
 
     /// Submit once. Save the idempotency key to recover the same job if the connection fails.
     public func create(_ params: VideoParams) async throws -> VideoJob {
+      try await submit(model: params.model, idempotencyKey: params.idempotencyKey, body: params.body)
+    }
+
+    /// Choose a size from supportedSizes when listed, or specify resolution and aspectRatio.
+    /// Check defaultDuration and defaultGenerateAudio before omitting settings. Audio can cost more.
+    /// Save the same idempotency key and arguments for recovery after a lost response.
+    public func create(
+      model: String, prompt: String, duration: Int? = nil, aspectRatio: String? = nil,
+      resolution: String? = nil, quality: String? = nil, generateAudio: Bool? = nil, seed: Int? = nil, task: String? = nil,
+      frameImages: [VideoFrameImage]? = nil, inputReferences: [VideoReferenceImage]? = nil,
+      provider: ProviderPrivacy? = nil, idempotencyKey: String? = nil,
+      size: String? = nil, user: String? = nil, sessionId: String? = nil, trace: [String: JSONValue]? = nil
+    ) async throws -> VideoJob {
+      try await submit(model: model, idempotencyKey: idempotencyKey) {
+        try VideoParams.body(
+          model: model, prompt: prompt, duration: duration, aspectRatio: aspectRatio,
+          resolution: resolution, quality: quality, generateAudio: generateAudio, seed: seed,
+          task: task, frameImages: frameImages, inputReferences: inputReferences, provider: provider,
+          size: size, user: user, sessionId: sessionId, trace: trace
+        )
+      }
+    }
+
+    private func submit(
+      model: String, idempotencyKey: String?, body: () throws -> Data
+    ) async throws -> VideoJob {
       try core.checkBaseURL()
-      let key = params.idempotencyKey ?? AIPayCrypto.randomUUID()
+      let key = idempotencyKey ?? AIPayCrypto.randomUUID()
       guard (1...200).contains(key.utf8.count), key.utf8.allSatisfy({ (33...126).contains($0) })
       else { throw MediaError.invalidKeys }
       let keys = RequestKeys(idempotencyKey: key, replayKey: nil)
-      let response = try await core.sendMedia("/v1/videos", body: params.body(), keys: keys)
-      return try await decodeVideo(response, keys: keys, model: params.model)
+      let response = try await core.sendMedia("/v1/videos", body: body(), keys: keys)
+      return try await decodeVideo(response, keys: keys, model: model)
     }
 
     private func get(_ id: String, content: Bool) async throws -> AIPayHTTPResponse {

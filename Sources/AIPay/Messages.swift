@@ -78,6 +78,8 @@ public struct MessagesParams: Sendable {
   /// Any matching condition can end the loop.
   public var stopServerToolsWhen: [ServerToolStop]?
   public var plugins: [TextPlugin]?
+  /// Use instead of a search tool. Search billing and limits still apply.
+  public var webPlugin: WebSearchPlugin?
   public var transforms: [TextTransform]?
   public var temperature: Double?
   public var topP: Double?
@@ -85,6 +87,12 @@ public struct MessagesParams: Sendable {
   public var stopSequences: [String]?
   public var outputConfig: JSONValue?
   public var metadata: JSONValue?
+  /// Check messagesContextEdits. Put thinking first when sending both edits. The provider receives the full history.
+  public var contextManagement: JSONValue?
+  /// Local compatibility data, excluded from provider requests.
+  public var trace: JSONValue?
+  /// Up to 256 characters. Does not replace the platform's end user identifier.
+  public var user: String?
   public var sessionId: String?
   public var continuationReceipt: String?
   public var provider: ProviderPrivacy?
@@ -132,7 +140,8 @@ public struct MessagesParams: Sendable {
     body["tools"] = tools.map(JSONValue.array)
     body["tool_choice"] = toolChoice
     body["stop_server_tools_when"] = stopServerToolsWhen.map(ServerToolStop.list)
-    body["plugins"] = plugins.map { .array($0.map { $0.value }) }
+    let web = try webPlugin.map { try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode([$0])) }
+    body["plugins"] = try mergedTextPlugins(web, plugins)
     body["transforms"] = transforms.map { .array($0.map { .string($0.rawValue) }) }
     body["temperature"] = temperature.map(JSONValue.number)
     body["top_p"] = topP.map(JSONValue.number)
@@ -140,6 +149,9 @@ public struct MessagesParams: Sendable {
     body["stop_sequences"] = stopSequences.map { .array($0.map(JSONValue.string)) }
     body["output_config"] = outputConfig
     body["metadata"] = metadata
+    body["context_management"] = contextManagement
+    body["trace"] = trace
+    body["user"] = user.map(JSONValue.string)
     body["session_id"] = sessionId.map(JSONValue.string)
     body["continuation_receipt"] = continuationReceipt.map(JSONValue.string)
     body["service_tier"] = serviceTier.map(JSONValue.string)
@@ -190,6 +202,10 @@ public struct MessagesResponse: Sendable {
   public let receiptOnly: Bool
   public let content: [JSONValue]?
   public let stopReason: String?
+  /// Provider-reported counters. An empty array means no edit was applied.
+  public var appliedEdits: [JSONValue]? {
+    receiptOnly ? nil : raw["context_management"]?["applied_edits"]?.arrayValue
+  }
   public let usage: MessagesUsage?
   public let aipay: AIPayReceipt
   public let requestKeys: RequestKeys
@@ -236,6 +252,9 @@ public struct MessagesEvent: Sendable {
   public let type: Kind
   public let raw: JSONValue
   public let replay: MessagesResponse?
+  public var appliedEdits: [JSONValue]? {
+    type == .messageDelta ? raw["context_management"]?["applied_edits"]?.arrayValue : replay?.appliedEdits
+  }
   public var index: Int? { raw["index"]?.intValue }
   public var delta: JSONValue? { raw["delta"] }
   public var contentBlock: JSONValue? { raw["content_block"] }

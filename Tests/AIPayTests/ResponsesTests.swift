@@ -13,7 +13,7 @@ private let partial = #"{"type":"response.incomplete","sequence_number":3,"respo
 private let mismatch = #"{"type":"response.completed","sequence_number":3,"response":{"id":"resp_2","model":"vendor/model","object":"response","store":false,"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"甲"}]}],"aipay":{"usage_event_id":"u1","cost_uusd":"17","currency":"USD","request_id":"r"},"usage":{"input_tokens":11,"output_tokens":2,"total_tokens":13}}}"#
 private let badUsage = #"{"type":"response.completed","sequence_number":3,"response":{"id":"resp_1","model":"vendor/model","object":"response","store":false,"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"甲"}]}],"aipay":{"usage_event_id":"u1","cost_uusd":"17","currency":"USD","request_id":"r"},"usage":{"input_tokens":11,"output_tokens":2,"total_tokens":9}}}"#
 private let failed = #"{"type":"response.failed","sequence_number":3}"#
-private let expectedBody = #"{"model":"vendor/model","input":"問題","instructions":"Brief","max_output_tokens":256,"stream":false,"store":false,"background":false,"previous_response_id":null,"temperature":0.0,"top_p":0.5,"top_k":0,"frequency_penalty":0.0,"presence_penalty":0.25,"stop":["END"],"tools":[{"type":"function","name":"weather"}],"tool_choice":{"type":"function","name":"weather"},"parallel_tool_calls":false,"text":{"format":{"type":"text"}},"metadata":{"project":"test"},"service_tier":"default","truncation":"disabled","reasoning":{"effort":"low"},"modalities":["text"],"include":["message.output_text.logprobs"],"top_logprobs":1,"max_tool_calls":1,"cache_control":{"type":"ephemeral"},"provider":{"zdr":true,"data_collection":"deny"},"user":"sample","prompt_cache_key":"sample","prompt_cache_retention":"24h","prompt_cache_options":{},"safety_identifier":"sample","session_id":"sample","trace":{"trace_id":"local"},"stream_options":{"include_obfuscation":false},"access_programs":null,"context_management":null,"conversation":null,"debug":null,"deferred_tools":null,"image_config":null,"models":null,"plugins":null,"prompt":null,"route":null,"stop_server_tools_when":null}"#
+private let expectedBody = #"{"model":"vendor/model","input":"問題","instructions":"Brief","max_output_tokens":256,"stream":false,"store":false,"background":false,"previous_response_id":null,"temperature":0.0,"top_p":0.5,"top_k":0,"frequency_penalty":0.0,"presence_penalty":0.25,"stop":["END"],"tools":[{"type":"function","name":"weather"}],"tool_choice":{"type":"function","name":"weather"},"parallel_tool_calls":false,"text":{"format":{"type":"text"}},"metadata":{"project":"test"},"service_tier":"default","truncation":"disabled","reasoning":{"effort":"low"},"modalities":["text"],"include":["message.output_text.logprobs"],"top_logprobs":1,"max_tool_calls":1,"cache_control":{"type":"ephemeral"},"provider":{"zdr":true,"data_collection":"deny"},"user":"sample","prompt_cache_key":"sample","prompt_cache_retention":"24h","prompt_cache_options":{},"safety_identifier":"sample","session_id":"sample","client_metadata":{"client":"demo"},"trace":{"trace_id":"local"},"stream_options":{"include_obfuscation":false},"access_programs":null,"context_management":null,"conversation":null,"debug":null,"deferred_tools":null,"image_config":null,"models":null,"plugins":null,"prompt":null,"route":null,"stop_server_tools_when":null}"#
 
 private func params() -> ResponsesParams {
   var p = ResponsesParams(model: "vendor/model", input: "問題", maxOutputTokens: 256)
@@ -46,6 +46,7 @@ private func params() -> ResponsesParams {
   p.promptCacheOptions = [:]
   p.safetyIdentifier = "sample"
   p.sessionId = "sample"
+  p.clientMetadata = ["client": "demo"]
   p.trace = ["trace_id": "local"]
   p.streamOptions = ["include_obfuscation": false]
   p.accessPrograms = .null
@@ -72,6 +73,53 @@ private func events(_ frames: [String]) -> MockTransport {
 }
 
 final class ResponsesTests: XCTestCase {
+  func testEntityOptionsAndWebHistory() throws {
+    var extraction = ResponsesParams(model: "example/extractor", input: "document")
+    extraction.provider = .zeroDataRetentionAndDenyCollection
+    extraction.requireParameters = false
+    extraction.scaledownEntities = ["vendor": "Company name"]
+    let body = try XCTUnwrap(JSONValue.parse(try extraction.body(stream: false)))
+    XCTAssertEqual(body["provider"], JSONValue.parse(Data(#"{"zdr":true,"data_collection":"deny","require_parameters":false,"options":{"scaledown":{"entities":{"vendor":"Company name"}}}}"#.utf8)))
+    XCTAssertNil(body["scaledown_entities"])
+    let history = try XCTUnwrap(JSONValue.parse(Data(#"[{"role":"assistant","type":"message","content":[{"type":"output_text","text":"segment"}],"status":"in_progress"},{"role":"user","content":"Continue"}]"#.utf8)))
+    var search = ResponsesParams(model: "vendor/model", input: history)
+    search.plugins = [["id": "web", "max_results": 2]]
+    let sent = try XCTUnwrap(JSONValue.parse(try search.body(stream: true)))
+    XCTAssertEqual(sent["plugins"], search.plugins)
+    XCTAssertEqual(sent["input"], history)
+    XCTAssertNil(sent["provider"])
+  }
+
+  func testNativeCustomTools() async throws {
+    let caps = try XCTUnwrap(ModelCapabilities(json: [
+      "responses_api":["client_tool_formats":["custom":["text","lark","regex"]]]
+    ]))
+    XCTAssertEqual(caps.responsesCustomFormats, ["text", "lark", "regex"])
+    let tool: JSONValue = ["type":"custom", "name":"paint",
+      "format":["type":"grammar","syntax":"regex","definition":"[A-Z]+"]]
+    let group = ResponsesParams.toolNamespace("palette", description: "Color tools", tools: [tool])
+    let extra = ResponsesParams.additionalTools([group])
+    let call: JSONValue = ["type":"custom_tool_call","name":"paint","namespace":"palette","input":"BLUE","call_id":"c1"]
+    let decision = ResponsesParams.customToolResult(callId: "c1", output: "Declined")
+    let again = ResponsesParams.customToolResult(callId: "c1", output: "Recorded", name: "paint")
+    XCTAssertEqual(again, ["type":"custom_tool_call_output","call_id":"c1","output":"Recorded","name":"paint"])
+    let history: JSONValue = [extra, ["role":"user","content":"Pick a color"], call, decision, again]
+    var request = ResponsesParams(model: "vendor/model", input: history)
+    request.reasoning = ["context":"all_turns"]
+    request.toolChoice = ["type":"custom","name":"paint","namespace":"palette"]
+    let http = MockTransport([{ jsonResponse(200, #"{"id":"resp_1","model":"vendor/model","object":"response","store":false,"status":"completed","output":[{"type":"custom_tool_call","name":"paint","namespace":"palette","input":"BLUE","call_id":"c1"}],"aipay":{"usage_event_id":"u1","cost_uusd":"17","currency":"USD","request_id":"r"},"usage":{"input_tokens":11,"output_tokens":2,"total_tokens":13}}"#) }])
+    let response = try await makeClient(http).responses.create(request)
+    let wire = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.first?.body)))
+    XCTAssertEqual(group["tools"], [tool])
+    XCTAssertEqual(extra["type"], "additional_tools")
+    XCTAssertEqual(decision, ["type":"custom_tool_call_output","call_id":"c1","output":"Declined"])
+    XCTAssertEqual(wire["input"], history)
+    XCTAssertNil(wire["tools"])
+    XCTAssertEqual(wire["tool_choice"], request.toolChoice)
+    XCTAssertEqual(wire["reasoning"], request.reasoning)
+    XCTAssertEqual(response.output, [call])
+  }
+
   func testApplyPatch() async throws {
     let caps = try XCTUnwrap(ModelCapabilities(json: [
       "responses_api": ["apply_patch": ["max_steps":3, "engines":["auto","validator"]]]

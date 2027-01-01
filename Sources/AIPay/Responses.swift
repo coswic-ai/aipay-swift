@@ -43,10 +43,32 @@ public struct ResponsesParams: Sendable {
   public var tee: Bool = false
   public var serviceTier: String?
   public var metadata: JSONValue?
+  public var clientMetadata: [String: String]?
   public var reasoning: JSONValue?
   public var text: JSONValue?
   public var tools: [JSONValue]?
   public var toolChoice: JSONValue?
+
+  /// Group client functions and custom tools by name.
+  public static func toolNamespace(_ name: String, description: String, tools: [JSONValue]) -> JSONValue {
+    ["type": "namespace", "name": .string(name), "description": .string(description), "tools": .array(tools)]
+  }
+
+  /// Insert client tools at this point in the input history.
+  public static func additionalTools(_ tools: [JSONValue], role: String = "developer") -> JSONValue {
+    ["type": "additional_tools", "role": .string(role), "tools": .array(tools)]
+  }
+
+  /// Report a result only after your app has decided whether to run the call.
+  public static func customToolResult(callId: String, output: String) -> JSONValue {
+    ["type": "custom_tool_call_output", "call_id": .string(callId), "output": .string(output)]
+  }
+
+  /// A later notification can echo the original name and call ID.
+  public static func customToolResult(callId: String, output: String, name: String) -> JSONValue {
+    ["type": "custom_tool_call_output", "call_id": .string(callId), "output": .string(output),
+     "name": .string(name)]
+  }
 
   /// Report an actual outcome. Set completed to false when declining a proposal.
   public static func applyPatchResult(
@@ -101,6 +123,8 @@ public struct ResponsesParams: Sendable {
   public var replayKey: String?
   /// Optional "fast" alias for priority. Omit both preferences to keep standard pricing.
   public var speed: String? = nil
+  /// Entity names and extraction instructions for a ScaleDown model.
+  public var scaledownEntities: [String: String]? = nil
 
   /// Uses the first name as primary without adding a separate model field.
   public init(models: [String], input: JSONValue, maxOutputTokens: Int? = nil) {
@@ -136,10 +160,13 @@ public struct ResponsesParams: Sendable {
     body["stop"] = stop
     body["frequency_penalty"] = frequencyPenalty.map(JSONValue.number)
     body["presence_penalty"] = presencePenalty.map(JSONValue.number)
-    body["provider"] = inferenceProvider(provider, tee: tee, requireParameters: requireParameters)
+    body["provider"] = inferenceProvider(
+      provider, tee: tee, requireParameters: requireParameters, scaledownEntities: scaledownEntities
+    )
     body["service_tier"] = serviceTier.map(JSONValue.string)
     body["speed"] = speed.map(JSONValue.string)
     body["metadata"] = metadata
+    body["client_metadata"] = clientMetadata.map { .object($0.mapValues(JSONValue.string)) }
     body["reasoning"] = reasoning
     body["text"] = text
     body["tools"] = tools.map(JSONValue.array)

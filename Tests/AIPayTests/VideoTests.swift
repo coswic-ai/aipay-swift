@@ -32,10 +32,56 @@ private func params() -> VideoParams {
 }
 
 final class VideoTests: XCTestCase {
+  func testModelDefaultsAreChosenByTheServer() async throws {
+    let selected = start.replacingOccurrences(of: #""object":"video""#, with: #""duration":4,"aspect_ratio":"16:9","resolution":"1080p","quality":"low","generate_audio":false,"object":"video""#)
+    let http = MockTransport([{ jsonResponse(202, selected) }, { jsonResponse(202, start) }])
+    let videos = makeClient(http).videos
+    let job = try await videos.create(model: "studio/job", prompt: "pan")
+    let body = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.first?.body)))
+    XCTAssertEqual(body, ["model": "studio/job", "prompt": "pan"])
+    XCTAssertEqual(job.duration, 4)
+    XCTAssertNil(job.durationMs)
+    XCTAssertEqual(job.aspectRatio, "16:9")
+    XCTAssertEqual(job.resolution, "1080p")
+    XCTAssertEqual(job.quality, "low")
+    XCTAssertEqual(job.generateAudio, false)
+    let info = VideoInfo(raw: ["default_resolution": "1080p", "default_duration": 4, "default_generate_audio": false])
+    XCTAssertEqual(info.defaultResolution, "1080p")
+    XCTAssertEqual(info.defaultDuration, 4)
+    XCTAssertNil(info.supportedSizes)
+    XCTAssertNil(VideoInfo(raw: ["supported_sizes": .null]).supportedSizes)
+    XCTAssertEqual(VideoInfo(raw: ["supported_sizes": []]).supportedSizes, [])
+    XCTAssertEqual(VideoInfo(raw: ["supported_sizes": ["854x480"]]).supportedSizes, ["854x480"])
+    XCTAssertEqual(info.defaultGenerateAudio, false)
+    let explicit = try await videos.create(
+      model: "studio/job", prompt: " 嗨 ", duration: 5, aspectRatio: "16:9", resolution: "720p",
+      quality: "high", generateAudio: false, seed: 0, task: "generate", provider: .denyCollection,
+      idempotencyKey: "original"
+    )
+    XCTAssertNil(explicit.duration)
+    XCTAssertEqual(explicit.requestKeys?.idempotencyKey, "original")
+    XCTAssertEqual(JSONValue.parse(try XCTUnwrap(http.requests.last?.body)), JSONValue.parse(Data(expected.utf8)))
+    do {
+      _ = try await videos.create(model: "studio/job", prompt: "pan", duration: 0)
+      XCTFail("Explicit zero is not an omitted duration")
+    } catch { XCTAssertEqual(http.requests.count, 2) }
+  }
+
+  func testExactVideoSizeAndLocalMetadata() async throws {
+    let http = MockTransport([{ jsonResponse(202, start) }])
+    _ = try await makeClient(http).videos.create(
+      model: "studio/job", prompt: "pan", size: "1280x720",
+      user: "u", sessionId: "local", trace: ["trace_id":"marker"])
+    XCTAssertEqual(http.requests.first?.json, ["model":"studio/job","prompt":"pan","size":"1280x720","user":"u","session_id":"local","trace":["trace_id":"marker"]])
+  }
+
   func testFramesAndReferences() async throws {
     let http = MockTransport([{ jsonResponse(202, start) }, { jsonResponse(202, start) }])
     let client = makeClient(http)
     var framed = params()
+    framed.user = "owner"
+    framed.sessionId = "frames"
+    framed.trace = ["trace_id": "framed-request"]
     framed.frameImages = [
       VideoFrameImage(url: "https://cdn.example.org/a?x=1&b=2", frameType: .firstFrame),
       VideoFrameImage(url: "data:image/png;base64,AA==", frameType: .lastFrame),
@@ -47,6 +93,9 @@ final class VideoTests: XCTestCase {
     _ = try await client.videos.create(reference)
     XCTAssertEqual(http.requests.count, 2)
     let body = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.first?.body)))
+    XCTAssertEqual(body["user"], "owner")
+    XCTAssertEqual(body["session_id"], "frames")
+    XCTAssertEqual(body["trace"], ["trace_id": "framed-request"])
     XCTAssertNil(body["input_references"])
     XCTAssertEqual(
       body["frame_images"],

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.45.0
+
+- Use `ResponsesParams.toolNamespace`, `additionalTools` and `customToolResult` to organize Responses tools, preserve raw text calls and return results.
+- Select `reasoning.context` for Chat or Responses. Request Messages history edits and read optional counters on messages and final streaming events.
+
+## 0.44.0
+
+- `ModelCapabilities.audioOutput` describes the exact fee and the voice rule on a Chat model.
+- Stream a fixed-price MP3 without voice options. The client reads large audio fragments without increasing the ordinary text limit.
+
+## 0.43.0
+
+- Pass `user`, `sessionId` and `trace` to `images.generate`, `audio.transcriptions.create`, `embeddings.create`, `createBatch`, `createGrouped` and `videos.create`, or set them on `VideoParams`. AI Pay keeps them out of provider requests.
+- Use `size` on the short `videos.create` overload. Read `defaultDuration`, `defaultGenerateAudio` and `supportedSizes` on `VideoInfo`.
+- Set `ResponsesParams.clientMetadata` (string values) and `MessagesParams.contextManagement` as local compatibility fields.
+- Use `MessagesParams.webPlugin` to request web search on Messages. Pass `trace` and `user` as local compatibility fields.
+- Call the new `videos.create` overload with just a model and prompt on eligible models. Read the selected settings on the job. Existing `VideoParams` calls are unchanged.
+- Use this version or later with `stream: true` for image generation. The client returns a single result after the final event and preserves the request keys on malformed streams. No partial previews.
+- Responses accepts web search plugins and ScaleDown field descriptions. Supply the prior assistant text when replaying an in-progress message.
+
 ## 0.42.0
 
 - Check `exaInputs`, `exaPDFEngines`, `exaInlineOnly` and `exaTextOnly` before attaching files to an Exa search. See `web_search.exa.inputs`, `pdf_engines` and `inline_only`. Older listings support text only.

@@ -38,6 +38,61 @@ final class StreamTests: XCTestCase {
     XCTAssertEqual(stream.requestKeys.idempotencyKey, request.header("Idempotency-Key"))
   }
 
+  func testAudioOutputInfoKeepsExactFeeAndVoiceRule() throws {
+    let caps = ModelCapabilities(json: [
+      "audio_output": [
+        "formats": ["mp3"], "voices": .null, "stream_required": true,
+        "required": true, "voice_required": false, "billing": "per_generation", "usd_per_generation": "0.03125",
+      ]
+    ])
+    let audio: AudioOutputInfo = try XCTUnwrap(caps?.audioOutput)
+    XCTAssertEqual(audio.required, true)
+    XCTAssertEqual(audio.voiceRequired, false)
+    XCTAssertEqual(audio.streamRequired, true)
+    XCTAssertEqual(audio.billing, "per_generation")
+    XCTAssertEqual(audio.usdPerGeneration, "0.03125")
+    XCTAssertEqual(audio.formats, ["mp3"])
+    XCTAssertNil(audio.voices)
+    XCTAssertNil(ModelCapabilities(json: ["audio_output": ["voices": .null]])?.audioOutput?.voiceRequired)
+    XCTAssertNil(ModelCapabilities(json: ["outputs": ["text"]])?.audioOutput)
+  }
+
+  func testLargeRequestAudioAcrossReadsWithoutVoice() async throws {
+    let encoded = String(repeating: "A", count: SSEDataFrameParser.maxEventBytes + 4)
+    let transport = MockTransport([{
+      let frame = sseBody([
+        chunkFrame(delta: #"{"audio":{"data":"\#(encoded)"}}"#), receiptFrame(), "[DONE]",
+      ])
+      let split = frame.index(frame.startIndex, offsetBy: 32767)
+      return sseResponse([String(frame[..<split]), String(frame[split...])])
+    }])
+    var params = basicParams
+    params.modalities = ["audio", "text"]
+    let stream = try await makeClient(transport).chat.completions.stream(params)
+    let (events, error) = await collect(stream)
+    XCTAssertNil(error)
+    XCTAssertEqual(events.map(\.kind), ["audio", "receipt"])
+    guard case .audio(let audio, _) = events.first else { return XCTFail("missing audio") }
+    XCTAssertTrue(audio.data == encoded)
+    let request = try XCTUnwrap(transport.requests.first?.json)
+    XCTAssertEqual(request["modalities"], ["audio", "text"])
+    XCTAssertNil(request["audio"])
+    XCTAssertEqual(request["stream"], true)
+  }
+
+  func testLargeTextCannotUseTheAudioAllowance() async throws {
+    let transport = MockTransport([{
+      let text = String(repeating: "A", count: SSEDataFrameParser.maxEventBytes)
+      return sseResponse([sseBody([chunkFrame(delta: #"{"audio":{"data":"AA=="},"content":"\#(text)"}"#)])])
+    }])
+    var params = basicParams
+    params.modalities = ["audio", "text"]
+    let stream = try await makeClient(transport).chat.completions.stream(params)
+    let (events, error) = await collect(stream)
+    XCTAssertTrue(events.isEmpty)
+    XCTAssertTrue(error is StreamTruncatedError)
+  }
+
   func testEveryKindOfDeltaInFrameOrder() async throws {
     let logprobs = #"{"content":[{"token":"Hi","logprob":-0.1,"bytes":[72,105],"top_logprobs":[]}],"refusal":null}"#
     let (stream, _) = try await stream {

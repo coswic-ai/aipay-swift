@@ -12,10 +12,11 @@ struct SSEDataFrameParser {
   static let maxEventBytes = 8 * 1024 * 1024
 
   static let chatImageBytes = 40 * 1024 * 1024
+  static let maxAudioData = 12 * 1024 * 1024
   private let limit: Int
 
-  init(allowImages: Bool = false) {
-    limit = allowImages ? Self.chatImageBytes : Self.maxEventBytes
+  init(allowImages: Bool = false, fixedAudio: Bool = false) {
+    limit = fixedAudio ? Self.maxAudioData + 65536 : (allowImages ? Self.chatImageBytes : Self.maxEventBytes)
   }
 
   struct EventTooLarge: Error, CustomStringConvertible {
@@ -31,9 +32,9 @@ struct SSEDataFrameParser {
 
   var atEventBoundary: Bool { line.isEmpty && dataLines.isEmpty }
 
-  /// Only data containing a possible JSON object can carry pictures. Check the
+  /// Only data containing a possible JSON object can carry media. Check the
   /// prefix once at the normal cap, even if the server never terminates the line.
-  private func mayContainImages() -> Bool {
+  private func mayContainMedia() -> Bool {
     for data in dataLines {
       if let first = data.utf8.first(where: { $0 != 32 && $0 != 9 }) { return first == 0x7B }
     }
@@ -55,7 +56,7 @@ struct SSEDataFrameParser {
       } else {
         if eventBytes + line.count >= limit { throw EventTooLarge(limit: limit) }
         if !extended && eventBytes + line.count >= Self.maxEventBytes {
-          guard mayContainImages() else { throw EventTooLarge(limit: Self.maxEventBytes) }
+          guard mayContainMedia() else { throw EventTooLarge(limit: Self.maxEventBytes) }
           extended = true
         }
         line.append(byte)

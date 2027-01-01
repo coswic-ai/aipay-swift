@@ -62,7 +62,8 @@ public struct ChatLogprobs: Sendable, Equatable {
   }
 }
 
-/// A replayed audio reply (a same-key resend of a streamed audio answer; the capsule keeps up to 8 MiB).
+/// Retry with the same keys within 15 minutes after settlement to recover audio.
+/// Replay keeps up to 8 MiB for token billing or 12 MiB for a fixed-price MP3.
 public struct ChatAudioReplay: Sendable, Equatable {
   /// Base64 of the whole clip in the requested format.
   public let data: String

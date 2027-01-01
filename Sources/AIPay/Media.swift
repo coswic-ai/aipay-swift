@@ -19,7 +19,8 @@ extension AIPayClient {
       responseFormat: String? = nil, keyterms: [String]? = nil, diarize: Bool? = nil,
       timestampGranularities: [String]? = nil,
       idempotencyKey: String? = nil, replayKey: String? = nil,
-      provider: ProviderPrivacy? = nil
+      provider: ProviderPrivacy? = nil,
+      user: String? = nil, sessionId: String? = nil, trace: [String: JSONValue]? = nil
     ) async throws -> TranscriptionResult {
       guard validBase64(inputAudio.data, maximum: 24_000_000) else { throw MediaError.invalidAudio }
       var payload: [String: JSONValue] = [
@@ -27,6 +28,9 @@ extension AIPayClient {
         "input_audio": ["format": .string(inputAudio.format), "data": .string(inputAudio.data)],
       ]
       payload["provider"] = provider?.json
+      payload["user"] = user.map(JSONValue.string)
+      payload["session_id"] = sessionId.map(JSONValue.string)
+      payload["trace"] = trace.map(JSONValue.object)
       payload["language"] = language.map(JSONValue.string)
       payload["keyterms"] = keyterms.map { .array($0.map(JSONValue.string)) }
       payload["diarize"] = diarize.map(JSONValue.bool)
@@ -60,28 +64,32 @@ extension AIPayClient {
     public func createBatch(
       model: String, inputs: [String], dimensions: Int? = nil, inputType: String? = nil,
       idempotencyKey: String? = nil, replayKey: String? = nil,
-      provider: ProviderPrivacy? = nil
+      provider: ProviderPrivacy? = nil,
+      user: String? = nil, sessionId: String? = nil, trace: [String: JSONValue]? = nil
     ) async throws -> EmbeddingBatchResult {
       guard !inputs.isEmpty, !inputs.contains(where: \.isEmpty),
         inputType == nil || inputType == "query" || inputType == "document"
       else { throw MediaError.invalidInput }
       return try await indexed(
         model: model, input: .array(inputs.map(JSONValue.string)), counts: inputs.map { _ in 1 },
-        dimensions: dimensions, inputType: inputType, idempotencyKey: idempotencyKey, replayKey: replayKey, provider: provider)
+        dimensions: dimensions, inputType: inputType, idempotencyKey: idempotencyKey, replayKey: replayKey, provider: provider,
+        user: user, sessionId: sessionId, trace: trace)
     }
 
     /// Embed each document together. The output has the same document and chunk positions.
     public func createGrouped(
       model: String, documents: [[String]], dimensions: Int? = nil,
       idempotencyKey: String? = nil, replayKey: String? = nil,
-      provider: ProviderPrivacy? = nil
+      provider: ProviderPrivacy? = nil,
+      user: String? = nil, sessionId: String? = nil, trace: [String: JSONValue]? = nil
     ) async throws -> EmbeddingGroupedResult {
       guard !documents.isEmpty, documents.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isEmpty) })
       else { throw MediaError.invalidInput }
       let batch = try await indexed(
         model: model, input: .array(documents.map { .array($0.map(JSONValue.string)) }),
         counts: documents.map(\.count), dimensions: dimensions, inputType: "document",
-        idempotencyKey: idempotencyKey, replayKey: replayKey, provider: provider)
+        idempotencyKey: idempotencyKey, replayKey: replayKey, provider: provider,
+        user: user, sessionId: sessionId, trace: trace)
       var offset = 0
       var grouped: [[[Float]]] = []
       if !batch.vectors.isEmpty {
@@ -97,13 +105,17 @@ extension AIPayClient {
 
     private func indexed(
       model: String, input: JSONValue, counts: [Int], dimensions: Int?, inputType: String?,
-      idempotencyKey: String?, replayKey: String?, provider: ProviderPrivacy?
+      idempotencyKey: String?, replayKey: String?, provider: ProviderPrivacy?,
+      user: String?, sessionId: String?, trace: [String: JSONValue]?
     ) async throws -> EmbeddingBatchResult {
       if let dimensions, !(1...16_384).contains(dimensions) { throw MediaError.invalidInput }
       var payload: [String: JSONValue] = [
         "model": .string(model), "input": input, "encoding_format": "base64",
       ]
       payload["provider"] = provider?.json
+      payload["user"] = user.map(JSONValue.string)
+      payload["session_id"] = sessionId.map(JSONValue.string)
+      payload["trace"] = trace.map(JSONValue.object)
       payload["input_type"] = inputType.map(JSONValue.string)
       payload["dimensions"] = dimensions.map { .number(Double($0)) }
       let expected = counts.reduce(0, +)
@@ -160,7 +172,8 @@ extension AIPayClient {
     /// One string and one float vector. Needs the ai.embeddings.create and wallet.charge scopes.
     public func create(
       model: String, input: String, encodingFormat: String? = nil, idempotencyKey: String? = nil,
-      replayKey: String? = nil, inputType: String? = nil, provider: ProviderPrivacy? = nil
+      replayKey: String? = nil, inputType: String? = nil, provider: ProviderPrivacy? = nil,
+      user: String? = nil, sessionId: String? = nil, trace: [String: JSONValue]? = nil
     ) async throws -> EmbeddingResult {
       guard !input.isEmpty, input.utf8.count <= 32_768, encodingFormat == nil || encodingFormat == "float",
         inputType == nil || inputType == "document" || inputType == "query"
@@ -168,6 +181,9 @@ extension AIPayClient {
       var payload: [String: JSONValue] = ["model": .string(model), "input": .string(input)]
       payload["encoding_format"] = encodingFormat.map(JSONValue.string)
       payload["provider"] = provider?.json
+      payload["user"] = user.map(JSONValue.string)
+      payload["session_id"] = sessionId.map(JSONValue.string)
+      payload["trace"] = trace.map(JSONValue.object)
       payload["input_type"] = inputType.map(JSONValue.string)
       return try await core.postMedia(
         "/v1/embeddings", payload: payload, idempotencyKey: idempotencyKey, replayKey: replayKey, limit: 1_048_576
@@ -206,7 +222,8 @@ extension AIPayClient {
       background: String? = nil, seed: Int? = nil, responseFormat: String? = nil,
       user: String? = nil, quality: String? = nil, style: String? = nil,
       moderation: String? = nil, outputCompression: Int? = nil, stream: Bool? = nil,
-      requireParameters: Bool? = nil, imageEditDetails: [ImageEditDetail]? = nil
+      requireParameters: Bool? = nil, imageEditDetails: [ImageEditDetail]? = nil,
+      sessionId: String? = nil, trace: [String: JSONValue]? = nil
     ) async throws -> ImageGenerationResult {
       guard (1...10).contains(n ?? 1) else { throw MediaError.invalidInput }
       var payload: [String: JSONValue] = ["model": .string(model)]
@@ -228,6 +245,8 @@ extension AIPayClient {
       payload["seed"] = seed.map { .number(Double($0)) }
       payload["response_format"] = responseFormat.map(JSONValue.string)
       payload["user"] = user.map(JSONValue.string)
+      payload["session_id"] = sessionId.map(JSONValue.string)
+      payload["trace"] = trace.map(JSONValue.object)
       payload["quality"] = quality.map(JSONValue.string)
       payload["style"] = style.map(JSONValue.string)
       payload["moderation"] = moderation.map(JSONValue.string)
@@ -393,6 +412,10 @@ public struct ImageTierPrice: Sendable, Equatable {
 
 public struct ImageGenerationInfo: Sendable, Equatable {
   public let raw: JSONValue
+  /// Completed-image events. The SDK returns a single result after the receipt.
+  public var stream: Bool? { raw["stream"]?.boolValue }
+  /// False when previews are unavailable.
+  public var partialImages: Bool? { raw["partial_images"]?.boolValue }
   public var tierPrices: [ImageTierPrice] {
     raw["tier_prices"]?.arrayValue?.compactMap { value in
       value.objectValue == nil ? nil : ImageTierPrice(raw: value)
@@ -602,6 +625,54 @@ private func validBase64(_ value: String, maximum: Int) -> Bool {
   return true
 }
 
+// Only complete, settled images are returned. Keep the same body cap, receipt checks and
+// request keys as the JSON path. A missing final event is an ambiguous result, never a retry.
+private func parseImageStream(_ bytes: Data, contentType: String?, model: JSONValue) throws -> JSONValue {
+  guard contentType?.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespaces)
+    .lowercased() == "text/event-stream", let text = String(data: bytes, encoding: .utf8)
+  else { throw MediaError.invalidResponse }
+  // At most ten JSON records, the terminator and a blank line after each.
+  let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
+    .split(separator: "\n", maxSplits: 23, omittingEmptySubsequences: false)
+  guard (5...23).contains(lines.count), lines.count % 2 == 1, lines.last?.isEmpty == true,
+    lines[lines.count - 3] == "data: [DONE]",
+    stride(from: 1, to: lines.count, by: 2).allSatisfy({ lines[$0].isEmpty })
+  else { throw MediaError.invalidResponse }
+
+  let count = (lines.count - 3) / 2
+  var images: [JSONValue] = []
+  var result: [String: JSONValue] = ["model": model]
+  for index in 0..<count {
+    try Task.checkCancellation()
+    let line = lines[index * 2]
+    guard line.hasPrefix("data: "), let event = JSONValue.parse(Data(line.dropFirst(6).utf8)),
+      event["model"] == model else { throw MediaError.invalidResponse }
+    switch event["type"]?.stringValue {
+    case "image_generation.completed":
+      guard event["image_index"]?.intValue == index, let created = event["created"],
+        index == 0 || created == result["created"],
+        let encoded = event["b64_json"], let mediaType = event["media_type"]
+      else { throw MediaError.invalidResponse }
+      result["created"] = created
+      images.append(.object(["b64_json": encoded, "media_type": mediaType]))
+    case "image_generation.receipt":
+      guard count == 1, event["image_index"] == nil, event["b64_json"] == nil,
+        event["media_type"] == nil else { throw MediaError.invalidResponse }
+    default:
+      throw MediaError.invalidResponse
+    }
+    if index + 1 == count {
+      guard images.isEmpty || event["usage"]?.objectValue != nil else { throw MediaError.invalidResponse }
+      result["usage"] = event["usage"]
+      result["aipay"] = event["aipay"]
+    } else if event["usage"] != nil || event["aipay"] != nil {
+      throw MediaError.invalidResponse
+    }
+  }
+  result["data"] = .array(images)
+  return .object(result)
+}
+
 extension ClientCore {
   func sendMedia(_ path: String, body: Data, keys: RequestKeys) async throws -> AIPayHTTPResponse {
     let id = keys.idempotencyKey
@@ -641,14 +712,23 @@ extension ClientCore {
     }
     do {
       let data = try await response.collectBody(limit: limit)
-      guard let json = JSONValue.parse(data), let block = json["aipay"], json["model"] == payload["model"]
-      else { throw MediaError.invalidResponse }
+      let json: JSONValue
+      if path == "/v1/images", payload["stream"] == .bool(true), let model = payload["model"] {
+        json = try parseImageStream(data, contentType: response.header("Content-Type"), model: model)
+      } else {
+        guard let value = JSONValue.parse(data) else { throw MediaError.invalidResponse }
+        json = value
+      }
+      guard let block = json["aipay"], json["model"] == payload["model"] else {
+        throw MediaError.invalidResponse
+      }
       let receipt = AIPayReceipt(json: block)
       guard receipt.currency == "USD", let cost = receipt.costUUsd, isDigits(cost),
         receipt.requestId?.isEmpty == false, receipt.usageEventId?.isEmpty == false
       else { throw MediaError.invalidResponse }
       return try decode(json, receipt, keys)
     } catch {
+      // The provider may have run. Keep both recovery keys on cancellation too.
       throw AIPayTransportError(phase: .response, status: response.status, underlying: error, requestKeys: keys)
     }
   }

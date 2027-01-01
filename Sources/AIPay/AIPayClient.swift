@@ -129,7 +129,9 @@ public final class AIPayClient: Sendable {
     public func stream(_ params: ChatParams) async throws -> ChatStream {
       switch try await core.sendChat(params, stream: true) {
       case .completion(let completion, let keys): return ChatStream(replay: completion, requestKeys: keys)
-      case .events(let body, let keys): return ChatStream(body: body, requestKeys: keys, candidates: params.candidates)
+      case .events(let body, let keys):
+        return ChatStream(body: body, requestKeys: keys, candidates: params.candidates,
+          fixedAudio: params.modalities?.contains("audio") == true && params.audio == nil)
       }
     }
   }

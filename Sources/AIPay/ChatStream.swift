@@ -22,12 +22,12 @@ public struct ChatStream: AsyncSequence, Sendable {
   private let source: Source
 
   private enum Source: Sendable {
-    case events(AsyncThrowingStream<Data, any Error>, Set<String>?)
+    case events(AsyncThrowingStream<Data, any Error>, Set<String>?, Bool)
     case replay(ChatCompletion)
   }
 
-  init(body: AsyncThrowingStream<Data, any Error>, requestKeys: RequestKeys, candidates: Set<String>? = nil) {
-    self.source = .events(body, candidates)
+  init(body: AsyncThrowingStream<Data, any Error>, requestKeys: RequestKeys, candidates: Set<String>? = nil, fixedAudio: Bool = false) {
+    self.source = .events(body, candidates, fixedAudio)
     self.requestKeys = requestKeys
   }
 
@@ -40,7 +40,9 @@ public struct ChatStream: AsyncSequence, Sendable {
 
   public func makeAsyncIterator() -> Iterator {
     switch source {
-    case .events(let body, let names): return Iterator(body: body.makeAsyncIterator(), replay: nil, keys: requestKeys, candidates: names)
+    case .events(let body, let names, let fixedAudio):
+      return Iterator(body: body.makeAsyncIterator(), replay: nil, keys: requestKeys,
+        candidates: names, fixedAudio: fixedAudio)
     case .replay(let completion): return Iterator(body: nil, replay: completion, keys: requestKeys)
     }
   }
@@ -51,14 +53,17 @@ public struct ChatStream: AsyncSequence, Sendable {
     private let keys: RequestKeys
     private let candidates: Set<String>?
     private var selected: String?
-    private var parser = SSEDataFrameParser(allowImages: true)
+    private let fixedAudio: Bool
+    private var parser: SSEDataFrameParser
     private var frames: [String] = []
     private var events: [ChatStreamEvent] = []
     private var sawReceipt = false
     private var finished = false
 
-    init(body: AsyncThrowingStream<Data, any Error>.AsyncIterator?, replay: ChatCompletion?, keys: RequestKeys, candidates: Set<String>? = nil) {
+    init(body: AsyncThrowingStream<Data, any Error>.AsyncIterator?, replay: ChatCompletion?, keys: RequestKeys, candidates: Set<String>? = nil, fixedAudio: Bool = false) {
       self.candidates = candidates
+      self.fixedAudio = fixedAudio
+      self.parser = SSEDataFrameParser(allowImages: !fixedAudio, fixedAudio: fixedAudio)
       self.body = body
       self.replay = replay
       self.keys = keys
@@ -141,12 +146,17 @@ public struct ChatStream: AsyncSequence, Sendable {
         frames.removeAll()
         throw StreamTruncatedError("malformed SSE frame (protocol corruption)", requestKeys: keys)
       }
-      if frame.utf8.count > SSEDataFrameParser.maxEventBytes,
-        json["choices"]?.arrayValue?.first?["delta"]?["images"]?.arrayValue?.isEmpty != false
-      {
-        finished = true
-        frames.removeAll()
-        throw StreamTruncatedError("Oversized non-image chat event", requestKeys: keys)
+      if frame.utf8.count > SSEDataFrameParser.maxEventBytes {
+        let delta = json["choices"]?.arrayValue?.first?["delta"]
+        let bytes = delta?["audio"]?["data"]?.stringValue?.utf8.count ?? 0
+        let mp3 = fixedAudio && bytes <= SSEDataFrameParser.maxAudioData
+          && frame.utf8.count - bytes <= SSEDataFrameParser.maxEventBytes
+        let images = !fixedAudio && delta?["images"]?.arrayValue?.isEmpty == false
+        if !mp3 && !images {
+          finished = true
+          frames.removeAll()
+          throw StreamTruncatedError("Oversized non-media chat event", requestKeys: keys)
+        }
       }
       // An error frame, when `error` is truthy as the TypeScript SDK reads it.
       if let error = json["error"], error.isTruthy {

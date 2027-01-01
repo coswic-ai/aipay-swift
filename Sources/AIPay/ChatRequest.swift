@@ -356,7 +356,7 @@ public struct ChatImageConfig: Sendable, Equatable, Encodable {
   }
 }
 
-/// Requested audio output (`modalities: ["text", "audio"]`); audio output needs `stream`.
+/// Voice-based streaming output. Omit this object when audioOutput.voiceRequired is false.
 public struct ChatAudioOutputParams: Sendable, Equatable, Encodable {
   /// A voice name of 1–64 letters, digits, `_` or `-` (for example `alloy`).
   public var voice: String
@@ -577,11 +577,18 @@ func inferenceModel(_ model: String, tee: Bool, chat: Bool = false) -> String {
   return tee && !id.hasSuffix(":tee") ? id + ":tee" : id
 }
 
-func inferenceProvider(_ privacy: ProviderPrivacy?, tee: Bool, requireParameters: Bool?) -> JSONValue? {
-  guard tee || requireParameters != nil else { return privacy?.json }
+func inferenceProvider(
+  _ privacy: ProviderPrivacy?, tee: Bool, requireParameters: Bool?,
+  scaledownEntities: [String: String]? = nil
+) -> JSONValue? {
+  guard tee || requireParameters != nil || scaledownEntities != nil else { return privacy?.json }
   var values = privacy?.json.objectValue ?? [:]
   if tee { values["tee"] = .bool(true) }
   if let requireParameters { values["require_parameters"] = .bool(requireParameters) }
+  if let scaledownEntities {
+    let entities = JSONValue.object(scaledownEntities.mapValues(JSONValue.string))
+    values["options"] = .object(["scaledown": .object(["entities": entities])])
+  }
   return .object(values)
 }
 
@@ -603,9 +610,11 @@ public struct ReasoningOptions: Sendable, Equatable, Encodable {
   public var enabled: Bool?
 
   public var summary: String?
+  public var context: String?
 
   public init(effort: String? = nil, maxTokens: Int? = nil, exclude: Bool? = nil, enabled: Bool? = nil,
-              summary: String? = nil) {
+              summary: String? = nil, context: String? = nil) {
+    self.context = context
     self.summary = summary
     self.effort = effort
     self.maxTokens = maxTokens
@@ -614,7 +623,7 @@ public struct ReasoningOptions: Sendable, Equatable, Encodable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case effort, exclude, enabled, summary
+    case effort, exclude, enabled, summary, context
     case maxTokens = "max_tokens"
   }
 }
@@ -856,6 +865,8 @@ private struct WebSearchTool: Encodable {
 }
 
 public struct WebSearchPlugin: Sendable, Equatable, Encodable {
+  /// Compatibility only. Put search instructions in the question.
+  public var searchPrompt: String?
   public var userLocation: WebSearchLocation?
   public let id = "web"
   public var engine: String?
@@ -884,6 +895,7 @@ public struct WebSearchPlugin: Sendable, Equatable, Encodable {
 
   private enum CodingKeys: String, CodingKey {
     case id, engine, mode
+    case searchPrompt = "search_prompt"
     case maxUses = "max_uses"
     case maxResults = "max_results"
     case includeDomains = "include_domains"

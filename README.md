@@ -147,7 +147,7 @@ let result = try await client.images.generate(
 )
 ```
 
-Read `aipay.image_generation.billing` and the [size and price guide](https://ai-pay.coswic.ai/docs?lang=en#image-pricing). With `pixel_size`, use `size` such as `1024x1024`, omit `resolution` and set `quality` only if `qualities` is listed. On tiered models, select `resolution` or check `default_resolution`, `aspect_ratio` and `resolution_limits`. Only use `output_compression` with supported JPEG or WebP output. With `billing=tokens`, check `aipay.usage` and `aipay.image_pricing` for billed units and automatic choices. Never estimate this charge by multiplying a price by `image_count`. Image generation does not support streaming. Only set `size`, `background` or `seed` when offered. A seed of zero works. Output is always inline `b64_json`. Check `aipay.ignored_parameters` for unsupported preferences and use `provider.require_parameters` for strict handling. For a capacity 429, respect `Retry-After`. To recover images within 15 minutes of settlement, use the same payload, Idempotency-Key and Replay-Key. The SDK automatically generates both request keys for images. To supply your own recovery key, pass `replayKey` on the first request. Keep both keys from the response or request error private. A direct HTTP request without a Replay-Key stores no images. After 15 minutes only the receipt remains.
+Read `aipay.image_generation.billing` and the [size and price guide](https://ai-pay.coswic.ai/docs?lang=en#image-pricing). With `pixel_size`, use `size` such as `1024x1024`, omit `resolution` and set `quality` only if `qualities` is listed. On tiered models, select `resolution` or check `default_resolution`, `aspect_ratio` and `resolution_limits`. Only use `output_compression` with supported JPEG or WebP output. With `billing=tokens`, check `aipay.usage` and `aipay.image_pricing` for billed units and automatic choices. Never estimate this charge by multiplying a price by `image_count`. Only set `size`, `background` or `seed` when offered. A seed of zero works. Output is always inline `b64_json`. Check `aipay.ignored_parameters` for unsupported preferences and use `provider.require_parameters` for strict handling. For a capacity 429, respect `Retry-After`. To recover images within 15 minutes of settlement, use the same payload, Idempotency-Key and Replay-Key. The SDK automatically generates both request keys for images. To supply your own recovery key, pass `replayKey` on the first request. Keep both keys from the response or request error private. A direct HTTP request without a Replay-Key stores no images. After 15 minutes only the receipt remains.
 
 If an older SDK fails to display a generated image because it exceeds 4 MiB, AI Pay has already charged for the image and keeps it encrypted for 15 minutes. Within 15 minutes of settlement, upgrade and resend the same request with the original Idempotency-Key and Replay-Key to retrieve it without another charge; after that only the receipt is returned.
 
@@ -220,6 +220,7 @@ if let limits = listing?.capabilities, limits.billedPerRequest == true, let id =
     let second = try await client.chat.completions.create(request)
     let answer = (choice.message.content ?? "") + (second.choices.first?.message.content ?? "")
     let charges = [first.aipay.costUUsd, second.aipay.costUUsd]
+    print(answer, charges.map { $0 ?? "" })
   }
 }
 ```
@@ -241,6 +242,46 @@ If you omit the output limit, read `aipay.default_max_output_tokens` or `aipay.s
 Streaming shares one 600-second default deadline across model attempts and built-in tools. A shorter configured limit or the settlement reserve can end it sooner. During a service update, an active stream has at most 285 seconds from the stop signal. Set the client’s total timeout above ten minutes and keep reading until the final event.
 
 If `reply.aipay.cutReason` is `time_limit` or `output_size_limit`, keep the partial answer. Show the charge and check the receipt note for estimated usage. A model can also stop at its own token limit without setting this field. Avoid an automatic paid retry. For slow answers use streaming.
+
+### Stream audio for one fixed fee
+
+Check that Swift 0.44.0 or later is published and installed. Import Foundation and AIPay. Check an available chat row in `GET /v1/models` for `aipay.capabilities.audio_output` with `required=true`, `voice_required=false` and `billing=per_generation`. Obtain approval for `usd_per_generation` in USD. The two zero token rates do not mean the generation is free. Omit the `audio` object for this MP3 request. A null voice list alone does not establish that rule.
+
+Use an authorized `client`, the selected `modelId`, the exact approved decimal string `approvedUSD`, a user `prompt` and a fresh private `idempotencyKey` and `replayKey` pair. Provide `appendAudio` for bytes, `appendText` for text and `saveReceipt` for the charge.
+
+```swift
+guard let row = try await client.models.list().first(where: { $0.id == modelId && $0.isAvailable }),
+  let offer = row.capabilities?.audioOutput, offer.billing == "per_generation", offer.required == true,
+  offer.voiceRequired == false, offer.usdPerGeneration == approvedUSD else { return }
+var params = ChatParams(model: row.id, messages: [.user(prompt)])
+params.modalities = ["audio", "text"]
+params.idempotencyKey = idempotencyKey
+params.replayKey = replayKey
+func decodePiece(_ value: String) throws -> Data {
+  let padding = String(repeating: "=", count: (4 - value.utf8.count % 4) % 4)
+  guard let bytes = Data(base64Encoded: value + padding) else {
+    throw CocoaError(.fileReadCorruptFile)
+  }
+  return bytes
+}
+let events = try await client.chat.completions.stream(params)
+for try await event in events {
+  switch event {
+  case .audio(let delta, _):
+    if let value = delta.data { appendAudio(try decodePiece(value)) }
+  case .delta(let text, _): appendText(text)
+  case .receipt(_, let receipt, _): saveReceipt(receipt)
+  case .replay(let result):
+    saveReceipt(result.aipay)
+    let msg = result.choices.first?.message
+    if let value = msg?.audio?.data { appendAudio(try decodePiece(value)) }
+    if let text = msg?.content { appendText(text) }
+  default: break
+  }
+}
+```
+
+Decode each audio fragment separately, then append the decoded bytes in order. Keep the receipt even if there is no audio. For audio recovery, retry within 15 minutes after settlement using the same account, App, request and keys. Start a new output file for a replay. A replay can contain just the receipt. Reference inputs must be listed in `capabilities.inputs`. Check the row's `image_input` or `audio_input` limits. They are included in the generation fee. Keep the original stream because audio over the 12 MiB replay limit is omitted.
 
 ## 4. Request keys and retries
 
@@ -333,7 +374,7 @@ let request = MessagesParams(model: model, messages: [
     ["role": "system", "content": "", "output_config": ["effort": "low"]]
 ], maxTokens: 160)
 let reply = try await client.messages.create(request)
-print(reply.aipay.costUUsd)
+print(reply.aipay.costUUsd ?? "")
 ```
 
 Only put trusted app instructions in system messages. For a one-turn reminder, put text after the user turn and before the reply. Complete client tool results first. Keep the entry in history after it expires, without a cache marker. The next user entry clears it, even if it contains only tool results.
@@ -360,7 +401,7 @@ if let long = reply.usage?.cacheCreation1hInputTokens,
    let short = reply.usage?.cacheCreation5mInputTokens {
     print(long, short)
 }
-print(reply.aipay.costUUsd)
+print(reply.aipay.costUUsd ?? "")
 ```
 
 The two write counts are parts of `cache_creation_input_tokens`. Never add the total again. A short prefix may result in zero writes. Check `aipay.ignored_parameters` and the receipt. In a stream use the final `message_delta` and wait for `message_stop`.
@@ -387,7 +428,7 @@ if first.stopReason == "tool_use", let blocks = first.content {
         var next = ask
         next.messages.append(["role": "assistant", "content": .array(blocks)])
         next.messages.append(["role": "user", "content": .array(replies)])
-        print(replies.count, first.aipay.costUUsd)
+        print(replies.count, first.aipay.costUUsd ?? "")
     }
 }
 ```
@@ -416,7 +457,7 @@ if first.status == "completed", let output = first.output {
     }
   }
   let followUp = ResponsesParams(model: model, input: .array(history), maxOutputTokens: 256)
-  print(calls.count, first.aipay.costUUsd)
+  print(calls.count, first.aipay.costUUsd ?? "")
   // If there are proposals, a separate paid turn can send followUp.
   _ = followUp
 }
@@ -1177,6 +1218,54 @@ Use `aipay test --decisions` or `aipay test --rerank` for a paid CLI check. Add 
 
 ## OpenAI Responses
 
+Check that TypeScript 0.50.0, Python 0.45.0, Swift 0.45.0 or CLI 0.56.0 or later is published and installed. In Kotlin, use HTTP with session.accessToken() from the published Kotlin 0.14.0 SDK.
+
+Choose an available model with `aipay.capabilities.responses_api.client_tool_formats` in `GET /v1/models`. Replace `MODEL` with its ID. Use a namespace to distinguish tools with the same name. This `POST /v1/responses` example selects `paint` in `palette` and asks for an uppercase color name. Support varies by provider.
+
+```json
+{
+  "model": "MODEL",
+  "input": "Propose a color name.",
+  "tools": [
+    {
+      "type": "namespace",
+      "name": "palette",
+      "description": "Color tools",
+      "tools": [
+        {
+          "type": "custom",
+          "name": "paint",
+          "format": {
+            "type": "grammar",
+            "syntax": "regex",
+            "definition": "[A-Z]+"
+          }
+        }
+      ]
+    }
+  ],
+  "tool_choice": {
+    "type": "custom",
+    "namespace": "palette",
+    "name": "paint"
+  }
+}
+```
+
+Your client decides whether to run a proposal. Check the `namespace`, `name` and raw text `input` of each `custom_tool_call` against local permissions and expected syntax. In a stream wait for the complete call. On the next turn resend the definitions, history and original call. Append `{"type":"custom_tool_call_output","call_id":"CALL_ID","output":"Declined"}` with the original call ID if you declined it. Send at least one result for each custom call. Further notifications can reuse the same ID, even after intervening items. Each result counts toward the input. If a later turn reuses an ID, match the most recent call. An optional name must match that call and stays local.
+
+A namespace can also contain `function` tools. Custom tools take `{"type":"text"}` or a `grammar` using `lark` or `regex`. To introduce tools partway through history, move their declarations to an `additional_tools` item in the `input` array at that point. Give it `role: "developer"` and the same `tools` array. Declare each tool only once.
+
+For the custom definition above, use `ResponsesParams.toolNamespace("palette", description: "Color tools", tools: [tool])` and `ResponsesParams.additionalTools([group])`. To decline, append `ResponsesParams.customToolResult(callId: callId, output: "Declined")`.
+
+In Chat and Responses, set `reasoning.context` with `{"reasoning":{"context":"current_turn"}}` to request reasoning from this turn only, `all_turns` to include earlier turns or `auto` to let the model choose. Supply the conversation history yourself. Support varies by provider. Check ignored parameters. The input estimate includes the history sent to the model for every context setting. Omit `reasoning.mode`, which may change pricing.
+
+`client_metadata` is a local string map. Its values never reach the provider or receipt. With media or search, unsupported `include` entries for `reasoning.encrypted_content` are skipped in normal mode. Check `aipay.ignored_parameters`. From Swift 0.43.0 use `clientMetadata`.
+
+On a flat `web_search` tool, `external_web_access=true` keeps the usual paid search option. There is no cache-only route. With `external_web_access=false`, AI Pay removes optional search before reserving funds and lists `tools.web_search` on the receipt. The model can answer without searching and normal model charges still apply. Required search fails before payment. You can still select a declared function or restrict `allowed_tools` to functions. With no remaining tools, AI Pay skips `parallel_tool_calls` and lists it on the receipt. Omit compatibility fields in strict mode.
+
+For Chat, Messages and Responses, put search instructions in the question. The legacy web plugin accepts a `search_prompt` string but the search tool cannot use it. AI Pay lists `plugins.search_prompt` in `aipay.ignored_parameters`. Actual searches still cost money. Strict mode rejects this setting before a hold.
+
 Use Swift 0.7.0 or later for Responses.
 
 Use `POST /v1/responses` with a signed-in AI Pay client authorized for `ai.chat.create` and `wallet.charge`. This example makes one paid request. Choose a model after checking availability, price and `aipay.capabilities.responses_api.endpoint` in `GET /v1/models`. The service is stateless. Send the conversation again as input and leave `previous_response_id` unset.
@@ -1207,6 +1296,43 @@ With native text and function tools, the service can return `response.reasoning_
 The receipt lists these local fields in `aipay.ignored_parameters` when supplied with non-null values. They do not reach the model. `user`, `prompt_cache_retention`, `safety_identifier`, `trace`, `stream_options`. The legacy `prompt_cache_options` object with only `key` or `tag` remains local. Check `prompt_cache_options.modes` for real cache controls. A null optional field has the same effect as omission. Omit `models`, `conversation`, `prompt` and `context_management` or set them to null. Supplying values for them stops the request before payment.
 
 ## Anthropic Messages
+
+To clear previous thinking or tool results, check `aipay.capabilities.messages_api.context_management.edits` first. Merge the fields below into a `POST /v1/messages` request. This example keeps two thinking turns. Once the tool use count reaches 12, it asks the provider to keep the four most recent results.
+
+```json
+{
+  "context_management": {
+    "edits": [
+      {
+        "type": "clear_thinking_20251015",
+        "keep": {
+          "type": "thinking_turns",
+          "value": 2
+        }
+      },
+      {
+        "type": "clear_tool_uses_20250919",
+        "trigger": {
+          "type": "tool_uses",
+          "value": 12
+        },
+        "keep": {
+          "type": "tool_uses",
+          "value": 4
+        }
+      }
+    ]
+  }
+}
+```
+
+Use each edit at most once, with thinking first. Send the full history. The provider decides which edits to apply. Budget for the complete input. Read `context_management.applied_edits` on the message or final streaming `message_delta` for the number of turns or tool uses cleared and `cleared_input_tokens`. Missing counters do not confirm removal. On models without this capability, only a single thinking edit with `"keep":"all"` is accepted in non-strict mode and listed in `aipay.ignored_parameters`.
+
+Tool clearing can also trigger on `input_tokens`. Use `exclude_tools` to retain selected results and `clear_tool_inputs` to choose whether to clear inputs. The separate inference needed by `compact_20260112` is unavailable.
+
+Set `contextManagement` to the value of `context_management` and read the optional `appliedEdits` on a reply or stream event.
+
+Over HTTP, `anthropic-beta` is accepted locally and does not enable features. Client-side tool discovery accepts `ToolSearch` and keeps the original function name.
 
 Use Swift 0.7.0 or later for AI Pay Messages and per-value tool choices. The official Anthropic SDK has its own version numbers.
 
@@ -1356,6 +1482,8 @@ For `POST /v1/messages`, replace `MODEL_ID` with a supported ID and `PDF_BASE64`
 
 ## Search the web with Messages (0.19.0)
 
+From 0.43.0 onward, check that this version is available and installed. On your `MessagesParams` variable set `p.webPlugin = WebSearchPlugin(maxUses: 1)`, `p.trace = ["trace_id": "local"]` and `p.user = "client"`. Check the price and get consent first. The model can use this metered search once or skip it. Use one search method. AI Pay keeps the supplied `trace` and `user` values out of provider requests. On routes limited to the first price tier, AI Pay may lower omitted defaults for output, `max_content_tokens` or `max_characters`.
+
 For web_search_20250305 on Messages, check the published and installed versions. This feature requires Swift 0.19.0+.
 
 In `GET /v1/models`, choose an available model listing `web_search_20250305` in `aipay.capabilities.messages_api.web_search.types`. Check `aipay.capabilities.web_search.engines` and `per_search_retail_usd` before sending `POST /v1/messages`. Each model round can cost money. A search can cost money even with no results. Ask the user first. The query can go to Exa when native search is unavailable. Combining search with `datetime` or `web_fetch` always uses Exa. Keep secrets and personal data out of the conversation. Search is unavailable with `provider.zdr=true` or `:tee`.
@@ -1477,3 +1605,39 @@ if let row = rows.first(where: { $0.id == approvedModel }),
 A stream can deliver several `.images` events. Keep the URLs privately as you go and continue until the receipt. For the separate Images API read `row.imageGeneration` and `row.imagePricing`.
 
 Save the complete data URLs privately on receipt. A retry with the same key returns only the receipt for an image reply. A turn can end without an image. Before an edit, confirm the extra charge for image input and a new reply. Reuse at most 100 images of up to 10 MiB each with at most 20 MiB of decoded media in all. When reusing assistant images in Chat, check maximum_edit_body_bytes (32 MiB). Above 14 MiB only the assistant images and any encrypted state on those messages are excluded from the 8 MiB limit. Resize larger pictures before sending. Add a user instruction after the last assistant image. A tool result alone returns HTTP 400 before any charge. Previous pictures appear before new pictures and text. Include each image only once. To ask a different Chat model about the drawing, keep the same history, check for `image` in `aipay.capabilities.inputs` and omit image output settings. The chat price includes `image_out`. For `POST /v1/images`, require `aipay.image_generation` and read pricing and availability from `aipay.image_pricing` when present, otherwise from `aipay`.
+
+## Request defaults and complete image events
+
+Check the registry and install Swift 0.43.0+ before using the new forms below. Choose one operation and an available model for that operation from `GET /v1/models`. Obtain the user's approval of the maximum charge first. Every new submission can incur a charge.
+
+```swift
+// Choose one paid operation. Each function returns the request result.
+func submitVideo(_ client: AIPayClient, model: String, key: String) async throws -> VideoJob {
+  try await client.videos.create(model: model, prompt: "A paper boat", idempotencyKey: key)
+}
+func draw(_ client: AIPayClient, model: String) async throws -> ImageGenerationResult {
+  try await client.images.generate(model: model, prompt: "A paper boat", stream: true)
+}
+func lookup(_ client: AIPayClient, model: String) async throws -> ResponsesResponse {
+  var p = ResponsesParams(model: model, input: "Find a recent launch")
+  p.plugins = [["id": "web", "max_results": 2]]
+  return try await client.responses.create(p)
+}
+func extract(_ client: AIPayClient, model: String) async throws -> ResponsesResponse {
+  var p = ResponsesParams(model: model, input: "Invoice 381")
+  p.scaledownEntities = ["number": "Invoice number"]
+  return try await client.responses.create(p)
+}
+```
+
+On `POST /v1/videos`, a prompt alone needs `image_required=false`. Read `aipay.video.default_duration` before you submit. It is the shortest listed duration of at least four seconds, or the longest if all are shorter. The aspect ratio defaults to `16:9` when available, then the first listed ratio. Explicit settings take priority. AI Pay prefers `aipay.video.default_resolution` and then `default_generate_audio` when compatible. Among remaining options it reserves the lowest output cost, preferring silence on ties. Keep the original body and idempotency key. The selected `duration` is in seconds. The finished file's `duration_ms` is in milliseconds.
+
+Audio can cost more. With a fixed budget, specify `duration`, `resolution` and `generate_audio` after checking the price. Use `generate_audio=false` to require silent output. You can replace resolution and aspect ratio with `size` such as `1280x720` or `720x1280`. When `aipay.video.supported_sizes` is a list, copy a size from that list exactly. An empty list means you need to use `resolution` and `aspect_ratio`. With `null`, match the tier and ratio exactly. Check `outputs` or `reference_outputs` for the selected mode. Conflicting settings fail before a hold.
+
+Images, videos, embeddings and both transcription formats accept `user`, `session_id` and `trace` as local compatibility fields. The model provider never receives these values. Use up to 256 characters per identifier and a JSON object for `trace`, for example `{"trace_id":"demo"}`. Omit personal data. On multipart transcription, send that object as JSON text in one form field. Image requests with `provider.require_parameters=true` reject ignored fields. In the SDK source use `sessionId` for `session_id` and `generateAudio` for `generate_audio`.
+
+When `aipay.image_generation.stream=true`, `stream=true` requests complete images after settlement. With `partial_images=false` there are no previews. Each `image_generation.completed` carries a zero-based `image_index`. The final image carries `usage` and the single receipt. A replay may return only `image_generation.receipt`. The SDK returns a single result after the final event. Keep the original request and both keys for recovery. Older clients may fail to read a paid result.
+
+On Chat, Messages and Responses check `aipay.ignored_parameters` for skipped optional settings. Set `provider.require_parameters=true` for strict handling. Tools, explicit tool choices and required JSON formats must be supported. Responses accepts `status=in_progress` only on earlier assistant messages. Include the previous text in `input`.
+
+For `/v1/responses`, confirm web search pricing before using the `web` plugin. Choose only one search method. For extraction check `aipay.capabilities.required_chat_parameter` and support for Responses. Put source text in `input` and field descriptions in `provider.options.scaledown.entities`. Use `ResponsesParams.scaledownEntities` for this map.

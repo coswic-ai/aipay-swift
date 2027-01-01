@@ -11,9 +11,27 @@ public struct ModelAvailability: Sendable, Equatable {
   public var isAvailable: Bool { status == "available" }
 }
 
+/// Chat audio offer. A missing voice list alone does not waive the voice requirement.
+public struct AudioOutputInfo: Sendable, Equatable {
+  public let raw: JSONValue
+  public var required: Bool? { raw["required"]?.boolValue }
+  public var voiceRequired: Bool? { raw["voice_required"]?.boolValue }
+  public var billing: String? { raw["billing"]?.stringValue }
+  /// Exact decimal USD amount for one generation, when billed per request.
+  public var usdPerGeneration: String? { raw["usd_per_generation"]?.stringValue }
+  public var formats: [String] { raw["formats"]?.stringArray ?? [] }
+  public var voices: [String]? { raw["voices"]?.stringArray }
+  public var streamRequired: Bool? { raw["stream_required"]?.boolValue }
+}
+
 /// What AI Pay admits on a chat model right now: each value comes from the same check the gateway runs
 /// before any hold. `true` means not refused for model capability (other limits still apply).
 public struct ModelCapabilities: Sendable, Equatable {
+  public var audioOutput: AudioOutputInfo? {
+    guard let offer = raw["audio_output"], offer.objectValue != nil else { return nil }
+    return AudioOutputInfo(raw: offer)
+  }
+
   /// Cumulative answer budget. Each segment is a new billed request.
   public var maxTotalOutputTokens: Int? { raw["long_decode"]?["max_total_output_tokens"]?.intValue }
   public var maxOutputTokensPerRequest: Int? { raw["long_decode"]?["max_output_tokens_per_request"]?.intValue }
@@ -42,6 +60,8 @@ public struct ModelCapabilities: Sendable, Equatable {
   public var supportsMessages: Bool { raw["messages_api"]?["endpoint"] == "/v1/messages" }
   /// Send all 1h markers before the 5m or default markers. Tool search uses a single lifetime.
   public var supportsMixedMessagesCache: Bool { raw["messages_api"]?["mixed_cache_control"]?.boolValue == true }
+  /// Edit types available for forwarding. Support depends on the selected provider.
+  public var messagesContextEdits: [String]? { raw["messages_api"]?["context_management"]?["edits"]?.stringArray }
   /// "provider_dependent" means the pinned model can still decline inline system entries.
   public var messagesSystemForwarding: String? { raw["messages_api"]?["system_messages"]?["forwarding"]?.stringValue }
   public var messagesSystemClearAt: [String]? { raw["messages_api"]?["system_messages"]?["clear_at"]?.stringArray }
@@ -61,6 +81,10 @@ public struct ModelCapabilities: Sendable, Equatable {
   }
   public var responsesApplyPatchMaxSteps: Int? {
     raw["responses_api"]?["apply_patch"]?["max_steps"]?.intValue
+  }
+  /// Formats accepted for native custom tools. Provider support varies.
+  public var responsesCustomFormats: [String]? {
+    raw["responses_api"]?["client_tool_formats"]?["custom"]?.stringArray
   }
   public var responsesAllowedToolModes: [String]? {
     raw["responses_api"]?["allowed_tools"]?["modes"]?.stringArray

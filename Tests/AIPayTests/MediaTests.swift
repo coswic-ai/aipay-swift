@@ -4,6 +4,55 @@ import XCTest
 @testable import AIPay
 
 final class MediaTests: XCTestCase {
+  func testSettledImageStreamAndReceiptOnlyRecovery() async throws {
+    let first = #"data: {"type":"image_generation.completed","image_index":0,"model":"i","created":1,"b64_json":"AQ==","media_type":"image/png"}"#
+    let last = #"data: {"type":"image_generation.completed","image_index":1,"model":"i","created":1,"b64_json":"Ag==","media_type":"image/png","usage":{"image_count":2},"aipay":{"currency":"USD","cost_uusd":"27","request_id":"r","usage_event_id":"u"}}"#
+    let replay = #"data: {"type":"image_generation.receipt","model":"i","aipay":{"currency":"USD","cost_uusd":"27","request_id":"r","usage_event_id":"u","replayed":true}}"#
+    let end = "data: [DONE]\n\n"
+    let stream = first + "\n\n" + last + "\n\n" + end
+    @Sendable func response(_ text: String, _ mime: String = "text/event-stream; charset=utf-8") -> AIPayHTTPResponse {
+      let bytes = Data(text.utf8)
+      return AIPayHTTPResponse(
+        status: 200, headers: ["Content-Type": mime], body: bodyStream([bytes.prefix(7), bytes.dropFirst(7)])
+      )
+    }
+    let http = MockTransport([
+      { response(stream.replacingOccurrences(of: "\n", with: "\r\n")) },
+      { response(replay + "\n\n" + end) },
+    ])
+    let images = makeClient(http).images
+    let generated = try await images.generate(model: "i", prompt: "sky", n: 2, idempotencyKey: "one", stream: true)
+    XCTAssertEqual(generated.data.map(\.b64JSON), ["AQ==", "Ag=="])
+    XCTAssertEqual(generated.aipay.costUUsd, "27")
+    XCTAssertEqual(JSONValue.parse(try XCTUnwrap(http.requests.first?.body))?["stream"], true)
+    let again = try await images.generate(
+      model: "i", prompt: "sky", n: 2, idempotencyKey: "one",
+      replayKey: generated.requestKeys.replayKey, stream: true
+    )
+    XCTAssertEqual(again.requestKeys, generated.requestKeys)
+    XCTAssertEqual(again.aipay.replayed, true)
+    XCTAssertTrue(again.data.isEmpty)
+    let info = ImageGenerationInfo(raw: ["stream": true, "partial_images": false])
+    XCTAssertEqual(info.stream, true)
+    XCTAssertEqual(info.partialImages, false)
+    for text in [
+      first + "\n\n" + end, last + "\n\n" + end, first + "\n\n" + last + "\n\n",
+      stream.replacingOccurrences(of: #""image_count":2"#, with: #""image_count":1"#),
+      stream.replacingOccurrences(of: #""model":"i""#, with: #""model":"other""#),
+      replay + "\n\n" + stream, stream + end, stream,
+    ] {
+      let bad = MockTransport([{ response(text, text == stream ? "application/json" : "text/event-stream") }])
+      do {
+        _ = try await makeClient(bad).images.generate(model: "i", prompt: "sky", n: 2, idempotencyKey: "one", stream: true)
+        XCTFail("Expected a single complete receipt and an ordered stream")
+      } catch {
+        XCTAssertEqual(requestKeysOf(error)?.idempotencyKey, "one")
+        XCTAssertNotNil(requestKeysOf(error)?.replayKey)
+        XCTAssertEqual(bad.requests.count, 1)
+      }
+    }
+  }
+
   func testNamedDeveloperAndRefusalHistory() throws {
     let response = try ChatCompletion(json: [
       "aipay":[:],"choices":[["message":["role":"assistant","refusal":"no"]]]
@@ -13,13 +62,13 @@ final class MediaTests: XCTestCase {
       .developer("task", name: "guide"), .assistant(replyingWith: answer),
       ChatMessage(role: .user, content: .text("why?"), name: "visitor")
     ])
-    params.reasoning = .init(summary: "concise")
+    params.reasoning = .init(summary: "concise", context: "current_turn")
     let wire = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(ChatRequestBody(params: params, stream: false)))
     let messages = try XCTUnwrap(wire["messages"]?.arrayValue)
     XCTAssertEqual(messages[0], ["role":"developer","name":"guide","content":"task"])
     XCTAssertEqual(messages[1]["refusal"], "no")
     XCTAssertEqual(messages[2]["name"], "visitor")
-    XCTAssertEqual(wire["reasoning"], ["summary":"concise"])
+    XCTAssertEqual(wire["reasoning"], ["summary":"concise","context":"current_turn"])
   }
 
   func testWebSearchHintAndPath() throws {
@@ -30,10 +79,12 @@ final class MediaTests: XCTestCase {
     let wire = try XCTUnwrap(body["tools"]?.arrayValue?.first?["parameters"])
     XCTAssertEqual(wire["allowed_domains"], ["docs.example.org/news"])
     XCTAssertEqual(wire["user_location"], ["type": "approximate", "country": "TW", "city": "台北", "timezone": "Asia/Taipei"])
-    let plugin = WebSearchPlugin(includeDomains: [], userLocation: hint)
+    var plugin = WebSearchPlugin(includeDomains: [], userLocation: hint)
+    plugin.searchPrompt = "legacy"
     let encoded = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(plugin))
     XCTAssertEqual(encoded["user_location"], hint.json)
     XCTAssertEqual(encoded["include_domains"], [])
+    XCTAssertEqual(encoded["search_prompt"], "legacy")
     XCTAssertTrue(try XCTUnwrap(ModelCapabilities(json: ["web_search":["native_filters":["user_location":"approximate"]]])).webSearchSupportsLocation)
     XCTAssertFalse(try XCTUnwrap(ModelCapabilities(json: [:])).webSearchSupportsLocation)
   }
@@ -268,14 +319,15 @@ final class MediaTests: XCTestCase {
     }])
     let call = try await makeClient(transport).audio.transcriptions.create(
       model: "m", inputAudio: .init(data: "AQI=", format: "wav"), responseFormat: "verbose_json",
-      keyterms: ["AI Pay", "術語"], diarize: true, timestampGranularities: ["word","segment"])
+      keyterms: ["AI Pay", "術語"], diarize: true, timestampGranularities: ["word","segment"],
+      user: "u", sessionId: "local", trace: ["trace_id":"marker"])
     XCTAssertEqual(call.words?.first?["speaker_label"]?.stringValue, "speaker_0")
     XCTAssertEqual(call.confidence, 0.91)
     XCTAssertEqual(call.languageConfidence, 0.98)
     XCTAssertEqual(call.entities?.first?["end_char"]?.intValue, 2)
     XCTAssertEqual(call.segments, [])
     XCTAssertEqual(transport.requests.first?.json, ["model":"m","input_audio":["data":"AQI=","format":"wav"],
-      "response_format":"verbose_json","keyterms":["AI Pay","術語"],"timestamp_granularities":["word","segment"],"diarize":true])
+      "response_format":"verbose_json","keyterms":["AI Pay","術語"],"timestamp_granularities":["word","segment"],"diarize":true,"user":"u","session_id":"local","trace":["trace_id":"marker"]])
   }
 
   func testOptionalTranscriptionTokenCounts() async throws {
@@ -420,14 +472,15 @@ final class MediaTests: XCTestCase {
       inputReferences: [ref], resolution: "1K", size: "1K", background: "transparent", seed: 0,
       responseFormat: "url", user: "u", quality: "auto", style: "natural", moderation: "auto",
       outputCompression: 0, stream: false, requireParameters: false,
-      imageEditDetails: [ImageEditDetail(format: "openai-images-v1", data: "opaque", id: "test")]
+      imageEditDetails: [ImageEditDetail(format: "openai-images-v1", data: "opaque", id: "test")],
+      sessionId: "local", trace: ["trace_id":"marker"]
     )
     XCTAssertEqual(result.data.count, 1)
     let sent = try XCTUnwrap(transport.requests.first)
     XCTAssertEqual(sent.url.path, "/v1/images")
     let recovery = try XCTUnwrap(result.requestKeys.replayKey)
     XCTAssertEqual(sent.header("Replay-Key"), recovery)
-    let expected = #"{"model":"i","prompt":"sky","n":1,"provider":{"zdr":true,"require_parameters":false},"aspect_ratio":"1:1","output_format":"png","input_references":[{"type":"image_url","image_url":{"url":"https://cdn.example.org/photo.jpg"}}],"resolution":"1K","size":"1K","background":"transparent","seed":0,"response_format":"url","user":"u","quality":"auto","style":"natural","moderation":"auto","output_compression":0,"stream":false,"image_edit_details":[{"type":"image_edit.encrypted","format":"openai-images-v1","data":"opaque","id":"test"}]}"#
+    let expected = #"{"model":"i","prompt":"sky","n":1,"provider":{"zdr":true,"require_parameters":false},"aspect_ratio":"1:1","output_format":"png","input_references":[{"type":"image_url","image_url":{"url":"https://cdn.example.org/photo.jpg"}}],"resolution":"1K","size":"1K","background":"transparent","seed":0,"response_format":"url","user":"u","session_id":"local","trace":{"trace_id":"marker"},"quality":"auto","style":"natural","moderation":"auto","output_compression":0,"stream":false,"image_edit_details":[{"type":"image_edit.encrypted","format":"openai-images-v1","data":"opaque","id":"test"}]}"#
     XCTAssertEqual(sent.json, try JSONDecoder().decode(JSONValue.self, from: Data(expected.utf8)))
     let menu = ImageGenerationInfo(raw: [
       "max_reference_images": 3, "seed": true, "resolutions": ["1K","2K"],
@@ -568,10 +621,11 @@ final class MediaTests: XCTestCase {
       { jsonResponse(200, #"{"model":"i","created":1,"data":[{"b64_json":"AQI=","media_type":"image/png"}],"usage":{"image_count":1},"aipay":\#(receiptJSON)}"#) },
     ])
     let client = makeClient(transport)
-    let vector = try await client.embeddings.create(model: "e", input: "abc", encodingFormat: "float", inputType: "query", provider: .zeroDataRetention)
+    let vector = try await client.embeddings.create(model: "e", input: "abc", encodingFormat: "float", inputType: "query", provider: .zeroDataRetention,
+      user: "u", sessionId: "local", trace: ["trace_id":"marker"])
     XCTAssertEqual(vector.data.first?.embedding, [0.25, -1])
     XCTAssertEqual(transport.requests.first?.url.path, "/v1/embeddings")
-    XCTAssertEqual(transport.requests.first?.json, ["model": "e", "input": "abc", "encoding_format": "float", "input_type": "query", "provider": ["zdr": true]])
+    XCTAssertEqual(transport.requests.first?.json, ["model": "e", "input": "abc", "encoding_format": "float", "input_type": "query", "provider": ["zdr": true], "user":"u","session_id":"local","trace":["trace_id":"marker"]])
     XCTAssertNil(vector.requestKeys.replayKey)
     let image = try await client.images.generate(model: "i", prompt: "sky", n: 2, aspectRatio: "1:1", outputFormat: "png", replayKey: generateReplayKey(), provider: .zeroDataRetention)
     XCTAssertEqual(image.data.first?.b64JSON, "AQI=")
@@ -581,6 +635,23 @@ final class MediaTests: XCTestCase {
     let replay = try XCTUnwrap(image.requestKeys.replayKey)
     XCTAssertEqual(request.header("Replay-Key"), replay)
     XCTAssertFalse(String(reflecting: image.requestKeys).contains(replay))
+  }
+
+  func testResponseCancellationPreservesBothRecoveryKeys() async throws {
+    let transport = MockTransport([{
+      AIPayHTTPResponse(status: 200, headers: ["Content-Type": "application/json"],
+        body: bodyStream([], failure: CancellationError()))
+    }])
+    do {
+      _ = try await makeClient(transport).images.generate(model: "i", prompt: "sky", idempotencyKey: "same")
+      XCTFail("A cancelled body cannot supply an image")
+    } catch let error as AIPayTransportError {
+      XCTAssertTrue(error.underlying is CancellationError)
+      XCTAssertEqual(requestKeysOf(error)?.idempotencyKey, "same")
+      XCTAssertNotNil(requestKeysOf(error)?.replayKey)
+      XCTAssertEqual(requestKeysOf(error)?.replayKey, transport.requests.first?.header("Replay-Key"))
+    }
+    XCTAssertEqual(transport.requests.count, 1)
   }
 
   func testNoAutomaticRetryOrLossOfKeys() async throws {
