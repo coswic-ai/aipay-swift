@@ -90,6 +90,41 @@ final class ResponsesTests: XCTestCase {
     XCTAssertNil(sent["provider"])
   }
 
+  func testScreenshotsOnToolResults() async throws {
+    let url = "https://example.org/window.png"
+    let doc = "data:application/pdf;base64,JVBERi0xLjQK"
+    let chat = ChatMessage.tool(callId: "b", content: [.text("Window"), .imageURL(url, detail: "low"),
+      .file(fileData: doc, filename: "page.pdf")])
+    let message = try XCTUnwrap(JSONValue.parse(try JSONEncoder().encode(chat)))
+    XCTAssertEqual(message["tool_call_id"], "b")
+    XCTAssertEqual(message["role"], "tool")
+    XCTAssertEqual(message["content"], [
+      ["type":"text","text":"Window"], ["type":"image_url","image_url":["url":.string(url),"detail":"low"]],
+      ["type":"file","file":["file_data":.string(doc),"filename":"page.pdf"]]
+    ])
+    let parts: [JSONValue] = [
+      ["type":"input_text","text":"Window"], ["type":"input_image","image_url":.string(url),"detail":"low"],
+      ResponsesParams.inputPdf(source: doc, filename: "page.pdf"),
+      ResponsesParams.inputPdf(source: "https://example.org/page.pdf")
+    ]
+    XCTAssertEqual(parts[2], ["type":"input_file","file_data":.string(doc),"filename":"page.pdf"])
+    XCTAssertEqual(parts[3], ["type":"input_file","file_url":"https://example.org/page.pdf"])
+    let function = ResponsesParams.functionToolResult(callId: "a", output: parts)
+    let custom = ResponsesParams.customToolResult(callId: "b", output: parts, name: "paint")
+    XCTAssertEqual(function, ["type":"function_call_output","call_id":"a","output":.array(parts)])
+    XCTAssertEqual(custom, ["type":"custom_tool_call_output","call_id":"b","name":"paint","output":.array(parts)])
+    XCTAssertEqual(ResponsesParams.functionToolResult(callId: "a", output: "done")["output"], "done")
+    let input: JSONValue = [["role":"user","content":"Preview"],
+      ["type":"function_call","call_id":"a","name":"capture","arguments":"{}"],function,
+      ["type":"custom_tool_call","call_id":"b","name":"paint","input":"blue"],custom]
+    var request = ResponsesParams(model: "vendor/model", input: input)
+    request.tools = [["type":"function","name":"capture"],["type":"custom","name":"paint"]]
+    let http = MockTransport([{ jsonResponse(200, original) }])
+    _ = try await makeClient(http).responses.create(request)
+    let wire = try XCTUnwrap(JSONValue.parse(try XCTUnwrap(http.requests.first?.body)))
+    XCTAssertEqual(wire["input"], input)
+  }
+
   func testNativeCustomTools() async throws {
     let caps = try XCTUnwrap(ModelCapabilities(json: [
       "responses_api":["client_tool_formats":["custom":["text","lark","regex"]]]

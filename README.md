@@ -1216,6 +1216,226 @@ Each endpoint returns JSON. Read the receipt in `aipay`. `cost_uusd` is an integ
 
 Use `aipay test --decisions` or `aipay test --rerank` for a paid CLI check. Add `--model` with a current ID and `--zdr` when zero data retention is required. No eligible row means no inference. AI Pay uses an app-scoped upstream identity. Caller-supplied `user`, `session_id` and `trace` are not forwarded.
 
+## Return a PDF from a tool
+
+For PDF tool results, check that TypeScript 0.52.0+, Python 0.47.0+, Swift 0.47.0+ or CLI 0.58.0+ is published and installed. With Kotlin 0.14.0, use `session.accessToken()` and the HTTP examples below.
+
+In `GET /v1/models`, choose an available model with `aipay.capabilities.tool_result_pdfs`. Check its `engines` and `default_engine`. If the default is null, choose a listed reader explicitly in Chat or Responses. For example, if `cloudflare-ai` is listed, set `"plugins":[{"id":"file-parser","pdf":{"engine":"cloudflare-ai"}}]` at the top level. Use `mistral-ocr` only after the user approves the page fee. Hosted readers also receive the document.
+
+Ask before sharing a document. Treat its contents as untrusted data. Keep the original conversation and tool call. Append the matching result below, replacing `call_1` with the original ID and `PDF_BASE64` with the complete PDF in standard base64. Files in the user message and tool results share the request limits. Check file size, page limits and token prices before sending.
+
+In Chat, append a `tool` message with the original `tool_call_id`. Put the PDF in `file.file_data`. Chat also accepts an authorized uploaded PDF by `file.file_id` when the model lists `aipay.file_id_input`.
+
+```json
+{
+  "role": "tool",
+  "tool_call_id": "call_1",
+  "content": [
+    {
+      "type": "file",
+      "file": {
+        "filename": "report.pdf",
+        "file_data": "data:application/pdf;base64,PDF_BASE64"
+      }
+    }
+  ]
+}
+```
+
+For `aipay.capabilities.responses_api`, append a `function_call_output` or `custom_tool_call_output` to `input`, matching the original call type and `call_id`. Use `input_file` with `file_data` for inline data.
+
+```json
+{
+  "type": "function_call_output",
+  "call_id": "call_1",
+  "output": [
+    {
+      "type": "input_file",
+      "filename": "report.pdf",
+      "file_data": "data:application/pdf;base64,PDF_BASE64"
+    }
+  ]
+}
+```
+
+For `aipay.capabilities.messages_api`, return a `document` inside the next user message’s `tool_result`. Match `tool_use_id` to the preceding `tool_use` and use the listed `native` or `cloudflare-ai` default. Supply only base64 in `source.data`.
+
+```json
+{
+  "role": "user",
+  "content": [
+    {
+      "type": "tool_result",
+      "tool_use_id": "call_1",
+      "content": [
+        {
+          "type": "document",
+          "source": {
+            "type": "base64",
+            "media_type": "application/pdf",
+            "data": "PDF_BASE64"
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+For a public HTTPS PDF, first check that `aipay.https_input.pdf_engines` lists the reader. Use `file.file_data` in Chat, replace `file_data` with `file_url` in Responses or use a URL source in Messages. Keep private files inline. A PDF with a valid index pointer can still be sent when its pages cannot be counted. In that case `mistral-ocr` reserves 1,000 pages per file, which may exceed your budget. An `invalid_request` with `reason=pdf_page_count_unknown` and `charged=false` costs nothing. Check `parameter` and export a readable, unencrypted copy before retrying. If only the OCR reservation is too high and you need text alone, choose `cloudflare-ai` where listed.
+
+In Swift 0.47.0+, read `toolResultPdfEngines` and `defaultToolResultPdfEngine` on the model capabilities. Use `result` for Chat or `item` for Responses.
+
+```swift
+let pdf = "data:application/pdf;base64," + pdfBase64
+let result = ChatMessage.tool(callId: callId, content: [
+  .file(fileData: pdf, filename: "report.pdf")
+])
+let item = ResponsesParams.functionToolResult(callId: callId, output: [
+  ResponsesParams.inputPdf(source: pdf, filename: "report.pdf")
+])
+```
+
+## Return a screenshot from a tool
+
+Use TypeScript 0.51.0+, Python 0.46.0+, Swift 0.46.0+ or CLI 0.57.0+ after publication and installation. With Kotlin 0.14.0, use HTTP with `session.accessToken()`.
+
+When a tool returns a screenshot, check `aipay.capabilities.tool_result_images` on the selected model in `GET /v1/models`. If true, include the original call and its result in the next request. The app decides whether to run the tool and share the image. Redact secrets first. Treat anything in the screenshot as untrusted data.
+
+For `POST /v1/chat/completions`, replace `MODEL` with the model ID and use the real `tool_calls` entry and ID. This example uses a one-pixel PNG. Replace the data URL with your approved image. Each image counts toward the same limits and input charge as a user attachment. Send it once.
+
+```json
+{
+  "model": "MODEL",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Describe the window."
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "tool_calls": [
+        {
+          "type": "function",
+          "id": "shot_1",
+          "function": {
+            "name": "capture_window",
+            "arguments": "{}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "shot_1",
+      "content": [
+        {
+          "type": "text",
+          "text": "Window preview"
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA1cAAAAASUVORK5CYII="
+          }
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "capture_window",
+        "parameters": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    }
+  ],
+  "max_tokens": 512
+}
+```
+
+For `POST /v1/responses`, check `aipay.capabilities.responses_api` too. Use this item in `input` after the corresponding function call. A custom call uses `custom_tool_call_output` with its own `call_id` and declared tool. Use `input_image` inside `output`. Keep the image out of any additional user message.
+
+```json
+{
+  "type": "function_call_output",
+  "call_id": "shot_1",
+  "output": [
+    {
+      "type": "input_text",
+      "text": "Window preview"
+    },
+    {
+      "type": "input_image",
+      "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA1cAAAAASUVORK5CYII="
+    }
+  ]
+}
+```
+
+On models with tools, set `tools[].function.strict` on the function. `aipay.capabilities.parameters.strict_tool_schemas` is `true` when the route explicitly declares support. A `false` value means the route has no declaration. AI Pay still forwards `strict`. Always validate arguments before executing a tool.
+
+In Swift 0.46.0+, read `supportsToolResultImages`, `supportsStrictToolSchemas` and `supportsWebSearchOptions` on the model capabilities. Append the Chat result to the original messages. For Responses, choose `functionToolResult` or `customToolResult` to match the call.
+
+```swift
+let result = ChatMessage.tool(callId: callId, content: [.imageURL(imageDataURL)])
+let item = ResponsesParams.functionToolResult(callId: callId, output: [
+  ["type": "input_image", "image_url": .string(imageDataURL)]
+])
+```
+
+## Choose the search context size for Chat
+
+For Chat, check `aipay.capabilities.web_search.forms` for `web_search_options`. An explicit size selects Exa even when native search is the default. The search query may go to Exa. Obtain consent first. With this example, read `aipay.capabilities.web_search.exa.modes.auto.per_search_retail_uusd` for the fee in micro-USD per search. The model can search at most once. Model usage is charged for each round.
+
+```json
+{
+  "model": "MODEL",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Find the official Taipei 101 site."
+    }
+  ],
+  "web_search_options": {
+    "search_context_size": "low"
+  },
+  "max_tokens": 512
+}
+```
+
+`low`, `medium` and `high` request up to 5,000, 15,000 and 30,000 characters per result. Reduce `search_context_size` to lower the reservation. With a search tool, web plugin or `:online`, an explicit size uses the same search budget. Use one consistent size and omit `max_characters` and the explicit `native` engine.
+
+An empty `web_search_options` object `{}` on its own starts a paid Exa search with `medium` context and at most one search. The fee depends on actual searches. Omitting `search_context_size` or setting it to `null` has the same effect. If a search tool, web plugin or `:online` already enables search, an omitted or null size preserves its engine, limits and settings. Omit `web_search_options` or set it to `null` to leave search unchanged. Inside this object, `user_location` must be omitted or `null`.
+
+Use `WebSearchContextOptions()` for the empty object.
+
+```json
+{
+  "model": "MODEL",
+  "messages": [
+    {
+      "role": "user",
+      "content": "Find the official Taipei 101 site."
+    }
+  ],
+  "web_search_options": {},
+  "max_tokens": 512
+}
+```
+
+```swift
+var request = ChatParams(model: model,
+  messages: [.user("Find the official Taipei 101 site.")], maxTokens: 512)
+request.webSearchOptions = WebSearchContextOptions(searchContextSize: "low")
+let reply = try await client.chat.completions.create(request)
+```
+
 ## OpenAI Responses
 
 Check that TypeScript 0.50.0, Python 0.45.0, Swift 0.45.0 or CLI 0.56.0 or later is published and installed. In Kotlin, use HTTP with session.accessToken() from the published Kotlin 0.14.0 SDK.
@@ -1574,6 +1794,54 @@ for model in try await client.models.list() {
 If the receipt has `audioInputItemized` set to false, show the combined charge. Do not estimate the split between cached and uncached audio. Use `audioInputPricing` on the receipt for the locked rate.
 
 ### Draw and edit a picture in Chat (Swift 0.27.0)
+
+To draw from a reference, check the same model’s `aipay.chat_image_output` and `aipay.https_input.modalities`. A public image URL needs `image`. For a PDF, check `aipay.pdf_input.engines` and send a `file` part. A PDF link also needs `file` and the selected engine in `aipay.https_input.pdf_engines`. Include both attachments only when `aipay.mixed_image_input` is true. Otherwise send just one.
+
+Use these fields in the Chat call below. This paid example uses a PDF with selectable text. Choose a row that lists `cloudflare-ai`, replace `MODEL_ID` and both example URLs, and get consent for the cost before sending to `POST /v1/chat/completions`. Only send public links you have permission to share. For a private document use a `data:application/pdf;base64,` value in `file_data` with its encoded bytes. For a scan, select `mistral-ocr` only if listed and approved for the additional page fee.
+
+```json
+{
+  "model": "MODEL_ID",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Illustrate the notes in this style."
+        },
+        {
+          "type": "image_url",
+          "image_url": {
+            "url": "https://example.org/style.png"
+          }
+        },
+        {
+          "type": "file",
+          "file": {
+            "filename": "notes.pdf",
+            "file_data": "https://example.org/notes.pdf"
+          }
+        }
+      ]
+    }
+  ],
+  "modalities": [
+    "text",
+    "image"
+  ],
+  "plugins": [
+    {
+      "id": "file-parser",
+      "pdf": {
+        "engine": "cloudflare-ai"
+      }
+    }
+  ]
+}
+```
+
+A PDF link can reserve the entire input window. A drawing model reserves a verified maximum for each linked picture or the whole input window if the maximum is unknown. On a 422 budget error, a positive `details.max_affordable_output_tokens` is the most you can request at that point. A smaller `max_tokens` can cut off the drawing. Ask before retrying a paid request. If the value is zero, shorten the input or choose a less expensive model. If the service cannot verify an attachment within the model’s input limit, send fewer pages or choose another model.
 
 A model that can draw in Chat may add its own instructions. The hold allows up to 2,048 additional input tokens for them, even on text-only turns. You pay for actual usage. Keep the estimated input below `aipay.input_token_cap`. Earlier pictures and text share the same context with the next reply. With a long history, AI Pay may lower `max_tokens` to fit. Keep only the turns and pictures the next edit needs.
 

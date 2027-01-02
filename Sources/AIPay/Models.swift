@@ -91,6 +91,23 @@ public struct ModelCapabilities: Sendable, Equatable {
   }
   public var responsesToolChoiceModes: [String]? { raw["responses_api"]?["tool_choice_modes"]?.stringArray }
   public var supportsResponses: Bool { raw["responses_api"]?["endpoint"] == "/v1/responses" }
+  /// True means the route declares strict function schemas. False means no declaration.
+  /// AI Pay still forwards strict. Validate arguments before execution in both cases.
+  public var supportsStrictToolSchemas: Bool { raw["parameters"]?["strict_tool_schemas"]?.boolValue == true }
+  public var supportsToolResultImages: Bool { raw["tool_result_images"]?.boolValue == true }
+  /// An empty list means this route has no advertised tool PDF input.
+  public var toolResultPdfEngines: [PdfEngine] {
+    raw["tool_result_pdfs"]?["engines"]?.arrayValue?.compactMap { $0.stringValue.flatMap(PdfEngine.init(rawValue:)) } ?? []
+  }
+  /// Select an engine explicitly if this is nil.
+  public var defaultToolResultPdfEngine: PdfEngine? {
+    guard let value = raw["tool_result_pdfs"]?["default_engine"]?.stringValue.flatMap(PdfEngine.init(rawValue:)),
+      toolResultPdfEngines.contains(value) else { return nil }
+    return value
+  }
+  public var supportsWebSearchOptions: Bool {
+    raw["web_search"]?["forms"]?.stringArray?.contains("web_search_options") == true
+  }
   public var supportsDeferLoading: Bool { raw["defer_loading"]?.boolValue == true }
   public var messagesToolSearchMaxResults: Int? { raw["messages_api"]?["tool_search"]?["max_results"]?.intValue }
   public var responsesToolSearchMaxResults: Int? { raw["responses_api"]?["tool_search"]?["max_results"]?.intValue }

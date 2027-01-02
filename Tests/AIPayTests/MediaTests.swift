@@ -89,6 +89,38 @@ final class MediaTests: XCTestCase {
     XCTAssertFalse(try XCTUnwrap(ModelCapabilities(json: [:])).webSearchSupportsLocation)
   }
 
+  func testLegacySearchSizeAndCapabilities() throws {
+    let caps = try XCTUnwrap(ModelCapabilities(json: [
+      "tool_result_images": true,
+      "tool_result_pdfs":["engines":["native","cloudflare-ai"],"default_engine":"native"],
+      "web_search":["forms":["web_search_options"]], "parameters":["strict_tool_schemas":true]
+    ]))
+    XCTAssertTrue(caps.supportsWebSearchOptions)
+    XCTAssertTrue(caps.supportsStrictToolSchemas)
+    XCTAssertTrue(caps.supportsToolResultImages)
+    XCTAssertEqual(caps.toolResultPdfEngines, [.native, .cloudflareAI])
+    XCTAssertEqual(caps.defaultToolResultPdfEngine, .native)
+    let fallback = try XCTUnwrap(ModelCapabilities(json: ["web_search":["engine":"native"]]))
+    XCTAssertFalse(fallback.supportsWebSearchOptions)
+    XCTAssertFalse(fallback.supportsStrictToolSchemas)
+    XCTAssertFalse(fallback.supportsToolResultImages)
+    XCTAssertTrue(fallback.toolResultPdfEngines.isEmpty)
+    XCTAssertNil(fallback.defaultToolResultPdfEngine)
+    for stream in [false, true] {
+      var params = ChatParams(model: "model", messages: [])
+      params.webSearchOptions = WebSearchContextOptions(searchContextSize: "high")
+      let data = try JSONEncoder().encode(ChatRequestBody(params: params, stream: stream))
+      let body = try JSONDecoder().decode(JSONValue.self, from: data)
+      XCTAssertEqual(body["web_search_options"], ["search_context_size":"high"])
+      XCTAssertNil(body["tools"])
+      params.webSearchOptions = WebSearchContextOptions()
+      let empty = try JSONEncoder().encode(ChatRequestBody(params: params, stream: stream))
+      let standalone = try JSONDecoder().decode(JSONValue.self, from: empty)
+      XCTAssertEqual(standalone["web_search_options"], [:])
+      XCTAssertNil(standalone["tools"])
+    }
+  }
+
   func testExaSearchAndCatalog() throws {
     let old: (String?, String?, Int?, Int?, Int?, [String]?, [String]?) -> WebSearchOptions = WebSearchOptions.init
     XCTAssertEqual(old(nil, nil, 1, nil, nil, nil, nil), WebSearchOptions(maxUses: 1))

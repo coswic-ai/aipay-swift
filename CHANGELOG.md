@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.47.0
+
+- Check `toolResultPdfEngines` and `defaultToolResultPdfEngine` before returning a Chat file or using `ResponsesParams.inputPdf` in a function or custom tool result.
+- Keep the original call ID and history. Check the model’s PDF limits and page fees before sharing documents.
+
+## 0.46.0
+
+- Send screenshots in Chat tool results with `ChatMessage.tool`. In Responses use `ResponsesParams.functionToolResult` and `ResponsesParams.customToolResult` for text or image parts.
+- Set `webSearchOptions` to `WebSearchContextOptions()` to start a paid search with medium context or keep the settings of an existing search. You can also select low, medium or high.
+- Check tool result images and strict function declarations on the model. A false strict flag means the route has no declaration. AI Pay still forwards `strict`. Always validate arguments.
+
 ## 0.45.0
 
 - Use `ResponsesParams.toolNamespace`, `additionalTools` and `customToolResult` to organize Responses tools, preserve raw text calls and return results.

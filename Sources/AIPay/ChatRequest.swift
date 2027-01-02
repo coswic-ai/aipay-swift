@@ -450,6 +450,11 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     ChatMessage(role: .tool, content: .text(content), toolCallId: callId)
   }
 
+  /// Use text, imageURL with supportsToolResultImages, and file with toolResultPdfEngines.
+  public static func tool(callId: String, content: [ChatContentPart]) -> ChatMessage {
+    ChatMessage(role: .tool, content: .parts(content), toolCallId: callId)
+  }
+
   /// The assistant's reply as history for the next turn: its content (left out when it had none), tool
   /// calls, citations, refusal and reasoning, unchanged.
   public static func assistant(replyingWith message: ChatResponseMessage) -> ChatMessage {
@@ -686,6 +691,7 @@ public struct ChatParams: Sendable, Equatable {
   public var tools: [ChatTool]?
   /// Adds one server tool after any functions. Check capabilities.webSearchMaxUses first.
   public var webSearch: WebSearchOptions?
+  public var webSearchOptions: WebSearchContextOptions?
   /// Include one datetime and one webFetch tool at most, alongside search or functions.
   public var serverTools: [ServerTool]?
   /// A step threshold of 1...30. A stop list takes precedence.
@@ -789,6 +795,15 @@ public struct WebSearchLocation: Sendable, Equatable, Encodable {
   }
 
   public func encode(to encoder: any Encoder) throws { try json.encode(to: encoder) }
+}
+
+/// An empty object starts a paid Exa search with medium context or preserves an existing search.
+public struct WebSearchContextOptions: Sendable, Equatable, Encodable {
+  public var searchContextSize: String?
+  public init(searchContextSize: String? = nil) { self.searchContextSize = searchContextSize }
+  private enum CodingKeys: String, CodingKey {
+    case searchContextSize = "search_context_size"
+  }
 }
 
 /// Web search. Check webSearchEngines before choosing Exa. Defaults to one use.
@@ -945,6 +960,7 @@ struct ChatRequestBody: Encodable {
     case speed
     case includeReasoning = "include_reasoning"
     case topP = "top_p"
+    case webSearchOptions = "web_search_options"
     case topK = "top_k"
     case minP = "min_p"
     case topA = "top_a"
@@ -978,6 +994,7 @@ struct ChatRequestBody: Encodable {
     try c.encodeIfPresent(params.includeReasoning, forKey: .includeReasoning)
     try c.encodeIfPresent(params.temperature, forKey: .temperature)
     try c.encodeIfPresent(params.topP, forKey: .topP)
+    try c.encodeIfPresent(params.webSearchOptions, forKey: .webSearchOptions)
     try c.encodeIfPresent(params.topK, forKey: .topK)
     try c.encodeIfPresent(params.minP, forKey: .minP)
     try c.encodeIfPresent(params.topA, forKey: .topA)

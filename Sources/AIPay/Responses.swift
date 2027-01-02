@@ -12,6 +12,14 @@ public struct ResponsesParams: Sendable {
   }
   public var input: JSONValue
 
+  /// For a user message or tool output. Send a PDF data URL or a supported public HTTPS link.
+  public static func inputPdf(source: String, filename: String? = nil) -> JSONValue {
+    let key = source.prefix(8).lowercased() == "https://" ? "file_url" : "file_data"
+    var part: [String: JSONValue] = ["type": "input_file", key: .string(source)]
+    if let filename { part["filename"] = .string(filename) }
+    return .object(part)
+  }
+
   /// Add this content part to a user message. Public watch URLs require ModelInfo.youtubeInput.
   public static func inputVideo(
     url: String, startOffset: String? = nil, endOffset: String? = nil,
@@ -68,6 +76,30 @@ public struct ResponsesParams: Sendable {
   public static func customToolResult(callId: String, output: String, name: String) -> JSONValue {
     ["type": "custom_tool_call_output", "call_id": .string(callId), "output": .string(output),
      "name": .string(name)]
+  }
+
+  /// Use input_text, input_image with supportsToolResultImages, or inputPdf with toolResultPdfEngines.
+  public static func customToolResult(callId: String, output: [JSONValue], name: String? = nil) -> JSONValue {
+    toolResult("custom_tool_call_output", callId: callId, output: .array(output), name: name)
+  }
+
+  public static func functionToolResult(callId: String, output: String, name: String? = nil) -> JSONValue {
+    toolResult("function_call_output", callId: callId, output: .string(output), name: name)
+  }
+
+  /// Use input_text, input_image with supportsToolResultImages, or inputPdf with toolResultPdfEngines.
+  public static func functionToolResult(callId: String, output: [JSONValue], name: String? = nil) -> JSONValue {
+    toolResult("function_call_output", callId: callId, output: .array(output), name: name)
+  }
+
+  private static func toolResult(
+    _ type: String, callId: String, output: JSONValue, name: String?
+  ) -> JSONValue {
+    var fields: [String: JSONValue] = [
+      "type": .string(type), "call_id": .string(callId), "output": output
+    ]
+    if let name { fields["name"] = .string(name) }
+    return .object(fields)
   }
 
   /// Report an actual outcome. Set completed to false when declining a proposal.
