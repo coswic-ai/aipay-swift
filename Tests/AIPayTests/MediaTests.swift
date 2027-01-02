@@ -173,6 +173,9 @@ final class MediaTests: XCTestCase {
     XCTAssertNil(old.created)
     XCTAssertNil(old.usage.cachedTokens)
     XCTAssertNil(old.usage.reasoningTokens)
+    XCTAssertNil(old.usage.inputAudioTokens)
+    XCTAssertNil(old.usage.cacheWrite30mTokens)
+    XCTAssertNil(old.usage.toolCallsExecuted)
     let reply = try ChatCompletion(json: [
       "aipay":[:], "created":1788000000, "usage":[
         "prompt_tokens_details":["cached_tokens":0,"cache_write_tokens":4],
@@ -184,6 +187,45 @@ final class MediaTests: XCTestCase {
     XCTAssertEqual(reply.usage.cacheWriteTokens, 4)
     XCTAssertEqual(reply.usage.reasoningTokens, 1)
     XCTAssertEqual(reply.usage.webSearchRequests, 2)
+    let details = ChatUsage(json: [
+        "prompt_tokens": 3,
+        "completion_tokens": 2,
+        "total_tokens": 5,
+        "prompt_tokens_details": [
+          "cached_tokens": 0,
+          "cache_write_tokens": 1,
+          "audio_tokens": 1,
+          "video_tokens": 2,
+          "cache_write_tokens_details": [
+            "ttl_12h_tokens": 0,
+            "ttl_30m_tokens": 1
+          ]
+        ],
+        "completion_tokens_details": [
+          "reasoning_tokens": 1,
+          "audio_tokens": 0,
+          "image_tokens": 0,
+          "accepted_prediction_tokens": 1,
+          "rejected_prediction_tokens": 0
+        ],
+        "server_tool_use_details": [
+          "web_search_requests": 1,
+          "web_fetch_requests": 2,
+          "tool_calls_requested": 3,
+          "tool_calls_executed": 1
+        ]
+      ], created: nil)
+    XCTAssertEqual(details.inputAudioTokens, 1)
+    XCTAssertEqual(details.inputVideoTokens, 2)
+    XCTAssertEqual(details.cacheWrite12hTokens, 0)
+    XCTAssertEqual(details.cacheWrite30mTokens, 1)
+    XCTAssertEqual(details.outputAudioTokens, 0)
+    XCTAssertEqual(details.outputImageTokens, 0)
+    XCTAssertEqual(details.acceptedPredictionTokens, 1)
+    XCTAssertEqual(details.rejectedPredictionTokens, 0)
+    XCTAssertEqual(details.webFetchRequests, 2)
+    XCTAssertEqual(details.toolCallsRequested, 3)
+    XCTAssertEqual(details.toolCallsExecuted, 1)
     XCTAssertEqual(reply.choices.first?.message.annotations?.first?.url, "https://example.org/")
   }
 

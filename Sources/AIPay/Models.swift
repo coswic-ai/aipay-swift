@@ -32,6 +32,9 @@ public struct ModelCapabilities: Sendable, Equatable {
     return AudioOutputInfo(raw: offer)
   }
 
+  /// Limit for the previous assistant model label, independent of routing.
+  public var assistantModelMaxCharacters: Int? { raw["assistant_model"]?["maximum_characters"]?.intValue }
+
   /// Cumulative answer budget. Each segment is a new billed request.
   public var maxTotalOutputTokens: Int? { raw["long_decode"]?["max_total_output_tokens"]?.intValue }
   public var maxOutputTokensPerRequest: Int? { raw["long_decode"]?["max_output_tokens_per_request"]?.intValue }
@@ -317,6 +320,9 @@ public struct ModelInfo: Sendable, Equatable, Identifiable {
   }
   public var maximumVideoFPS: Int? {
     raw["aipay"]?["video_input"]?["sampling"]?["max_fps"]?.intValue
+  }
+  public var chatVideoPartTypes: [String]? {
+    raw["aipay"]?["video_input"]?["chat_part_types"]?.stringArray
   }
   public var maximumInputVideos: Int? {
     raw["aipay"]?["video_input"]?["maximum_videos"]?.intValue

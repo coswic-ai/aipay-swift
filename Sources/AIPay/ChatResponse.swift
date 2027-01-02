@@ -7,6 +7,21 @@ public struct ChatUsage: Sendable, Equatable {
   public var cachedTokens: Int? { raw["prompt_tokens_details"]?["cached_tokens"]?.intValue }
   public var cacheWriteTokens: Int? { raw["prompt_tokens_details"]?["cache_write_tokens"]?.intValue }
   public var reasoningTokens: Int? { raw["completion_tokens_details"]?["reasoning_tokens"]?.intValue }
+  /// Only reported counters are present. Token details may overlap.
+  public var inputAudioTokens: Int? { raw["prompt_tokens_details"]?["audio_tokens"]?.intValue }
+  public var inputVideoTokens: Int? { raw["prompt_tokens_details"]?["video_tokens"]?.intValue }
+  public var cacheWrite12hTokens: Int? { raw["prompt_tokens_details"]?["cache_write_tokens_details"]?["ttl_12h_tokens"]?.intValue }
+  public var cacheWrite30mTokens: Int? { raw["prompt_tokens_details"]?["cache_write_tokens_details"]?["ttl_30m_tokens"]?.intValue }
+  public var outputAudioTokens: Int? { raw["completion_tokens_details"]?["audio_tokens"]?.intValue }
+  public var outputImageTokens: Int? { raw["completion_tokens_details"]?["image_tokens"]?.intValue }
+  public var acceptedPredictionTokens: Int? { raw["completion_tokens_details"]?["accepted_prediction_tokens"]?.intValue }
+  public var rejectedPredictionTokens: Int? { raw["completion_tokens_details"]?["rejected_prediction_tokens"]?.intValue }
+  /// Provider-native web fetches. Search counts can overlap with server calls.
+  public var webFetchRequests: Int? { raw["server_tool_use_details"]?["web_fetch_requests"]?.intValue }
+  /// Server-orchestrated calls requested by the model.
+  public var toolCallsRequested: Int? { raw["server_tool_use_details"]?["tool_calls_requested"]?.intValue }
+  /// Server-orchestrated calls that produced a result.
+  public var toolCallsExecuted: Int? { raw["server_tool_use_details"]?["tool_calls_executed"]?.intValue }
   public var webSearchRequests: Int? { raw["server_tool_use_details"]?["web_search_requests"]?.intValue }
   public let promptTokens: Int
   public let completionTokens: Int

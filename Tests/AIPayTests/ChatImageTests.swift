@@ -27,23 +27,25 @@ final class ChatImageTests: XCTestCase {
   }
 
   func testLinkedReferencesAndPdfReaderOnImageTurn() async throws {
-    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
-    var request = basicParams
-    request.modalities = ["text", "image"]
-    request.fileParser = FileParserPlugin(engine: .cloudflareAI)
-    request.messages = [.user([
-      .text("Illustrate the notes in this style."),
-      .imageURL("https://example.org/style.png"),
-      .file(fileData: "https://example.org/notes.pdf", filename: "notes.pdf"),
-    ])]
-    _ = try await makeClient(transport).chat.completions.create(request)
-    let wire = try XCTUnwrap(transport.requests.first?.json)
-    XCTAssertEqual(wire["modalities"], ["text", "image"])
-    XCTAssertEqual(wire["plugins"], [["id":"file-parser","pdf":["engine":"cloudflare-ai"]]])
-    let parts = try XCTUnwrap(wire["messages"]?.arrayValue?.first?["content"]?.arrayValue)
-    XCTAssertEqual(parts.count, 3)
-    XCTAssertEqual(parts[1], ["type":"image_url","image_url":["url":"https://example.org/style.png"]])
-    XCTAssertEqual(parts[2], ["type":"file","file":["filename":"notes.pdf","file_data":"https://example.org/notes.pdf"]])
+    for (engine, label) in [(PdfEngine.cloudflareAI, "cloudflare-ai"), (.native, "native"), (.mistralOCR, "mistral-ocr")] {
+      let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+      var request = basicParams
+      request.modalities = ["text", "image"]
+      request.fileParser = FileParserPlugin(engine: engine)
+      request.messages = [.user([
+        .text("Illustrate the notes in this style."),
+        .imageURL("https://example.org/style.png"),
+        .file(fileData: "https://example.org/notes.pdf", filename: "notes.pdf"),
+      ])]
+      _ = try await makeClient(transport).chat.completions.create(request)
+      let wire = try XCTUnwrap(transport.requests.first?.json)
+      XCTAssertEqual(wire["modalities"], ["text", "image"])
+      XCTAssertEqual(wire["plugins"], [["id":"file-parser","pdf":["engine":.string(label)]]])
+      let parts = try XCTUnwrap(wire["messages"]?.arrayValue?.first?["content"]?.arrayValue)
+      XCTAssertEqual(parts.count, 3)
+      XCTAssertEqual(parts[1], ["type":"image_url","image_url":["url":"https://example.org/style.png"]])
+      XCTAssertEqual(parts[2], ["type":"file","file":["filename":"notes.pdf","file_data":"https://example.org/notes.pdf"]])
+    }
   }
 
   func testChatAndImagePricesStaySeparate() async throws {

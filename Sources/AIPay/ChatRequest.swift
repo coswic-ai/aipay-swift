@@ -58,6 +58,11 @@ public enum ChatContentPart: Sendable, Equatable {
   case imageURL(String, detail: ChatOpenValue? = nil)
   /// Base64 without a data URL prefix. Check audioInputFormats and maximumAudioClips.
   case inputAudio(data: String, format: ChatOpenValue)
+  /// Legacy Chat video type. Uses the same nested video_url object and limits as videoClip.
+  case inputVideo(
+    url: String, startOffset: String? = nil, endOffset: String? = nil,
+    fps: Double? = nil, processing: ChatOpenValue? = nil
+  )
   /// Check videoInputFormats for uploads, httpsInput for direct links, youtubeInput for public watch URLs.
   case videoURL(String)
   /// Use absolute offsets like "5.5s". Only static sampling accepts offsets or fps.
@@ -119,8 +124,13 @@ extension ChatContentPart: Encodable {
       try container.encode("video_url", forKey: .type)
       var video = container.nestedContainer(keyedBy: Keys.self, forKey: .videoURL)
       try video.encode(url, forKey: .url)
-    case .videoClip(let url, let start, let end, let fps, let processing):
-      try container.encode("video_url", forKey: .type)
+    case .videoClip(let url, let start, let end, let fps, let processing),
+         .inputVideo(let url, let start, let end, let fps, let processing):
+      if case .inputVideo = self {
+        try container.encode("input_video", forKey: .type)
+      } else {
+        try container.encode("video_url", forKey: .type)
+      }
       var video = container.nestedContainer(keyedBy: Keys.self, forKey: .videoURL)
       try video.encode(url, forKey: .url)
       try video.encodeIfPresent(start, forKey: .startOffset)
@@ -253,11 +263,15 @@ public enum ChatToolChoice: Sendable, Equatable, Encodable {
   }
 }
 
-/// Structured output. `jsonObject` needs a model that declares `response_format`, `jsonSchema` one
-/// that declares `structured_outputs`; the reply is still text in `message.content`.
+/// `jsonObject`, `grammar` and `python` require `response_format`. `jsonSchema` requires
+/// `structured_outputs`. The provider controls the format. Validate returned text before use.
 public enum ChatResponseFormat: Sendable, Equatable, Encodable {
   case text
   case jsonObject
+  /// The grammar is forwarded verbatim to the provider.
+  case grammar(String)
+  /// Request Python source as text. The SDK does not run it.
+  case python
   case jsonSchema(name: String, description: String? = nil, schema: JSONValue? = nil, strict: Bool? = nil)
 
   public func encode(to encoder: any Encoder) throws {
@@ -265,6 +279,8 @@ public enum ChatResponseFormat: Sendable, Equatable, Encodable {
     switch self {
     case .text: value = ["type": "text"]
     case .jsonObject: value = ["type": "json_object"]
+    case .grammar(let rule): value = ["type": "grammar", "grammar": .string(rule)]
+    case .python: value = ["type": "python"]
     case .jsonSchema(let name, let description, let schema, let strict):
       var definition: [String: JSONValue] = ["name": .string(name)]
       if let description { definition["description"] = .string(description) }
@@ -413,6 +429,8 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   public var fileAnnotations: [FileAnnotation]?
   /// Inline pictures from a previous assistant reply.
   public var images: [ChatOutputImage]?
+  /// Previous assistant model label. Routing uses the top-level model.
+  public var model: String?
 
   public init(
     role: ChatRole, content: Content?, toolCalls: [ChatToolCall]? = nil, toolCallId: String? = nil,
@@ -442,6 +460,11 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   public static func user(_ parts: [ChatContentPart]) -> ChatMessage {
     ChatMessage(role: .user, content: .parts(parts))
   }
+  public static func assistant(_ text: String, model: String) -> ChatMessage {
+    var message = assistant(text)
+    message.model = model
+    return message
+  }
   public static func assistant(_ text: String) -> ChatMessage {
     ChatMessage(role: .assistant, content: .text(text))
   }
@@ -466,7 +489,7 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
   }
 
   private enum Keys: String, CodingKey {
-    case role, content, reasoning, name, refusal, images
+    case role, content, reasoning, name, refusal, images, model
     case toolCalls = "tool_calls"
     case toolCallId = "tool_call_id"
     case reasoningContent = "reasoning_content"
@@ -479,6 +502,7 @@ public struct ChatMessage: Sendable, Equatable, Encodable {
     try container.encode(role, forKey: .role)
     try container.encodeIfPresent(name, forKey: .name)
     try container.encodeIfPresent(refusal, forKey: .refusal)
+    try container.encodeIfPresent(model, forKey: .model)
     try container.encodeIfPresent(images, forKey: .images)
     switch content {
     case .text(let text)?: try container.encode(text, forKey: .content)

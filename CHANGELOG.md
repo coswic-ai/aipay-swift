@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.50.0
+
+- Use `.grammar(rule)` or `.python` with `ChatResponseFormat`. Models may ignore or reject either option. Update exhaustive switches over `ChatResponseFormat` to cover both new cases. Replies stay text. Delivered answers are charged even when their format differs.
+- Read a saved flex receipt using `billed` for the rate and `served` for the provider's report. A missing report stays null. This change does not enable new flex requests.
+
+## 0.49.0
+
+- Read optional Chat counters such as `inputAudioTokens`, `outputAudioTokens`, `outputImageTokens`, `inputVideoTokens`, `cacheWrite12hTokens`, `cacheWrite30mTokens`, `acceptedPredictionTokens`, `rejectedPredictionTokens`, `webFetchRequests`, `toolCallsRequested` and `toolCallsExecuted`. Existing calls are unchanged.
+
+## 0.48.0
+
+- Use `.inputVideo(url:)` for the legacy Chat video form. Include `.inputVideo` when switching over every content part. The current and legacy spellings both take a nested `video_url` object. Send an optional `model` on a previous assistant message without changing the route for the current request.
+
 ## 0.47.0
 
 - Check `toolResultPdfEngines` and `defaultToolResultPdfEngine` before returning a Chat file or using `ResponsesParams.inputPdf` in a function or custom tool result.

@@ -95,6 +95,21 @@ final class ClientTests: XCTestCase {
     XCTAssertEqual(transport.requests.first?.header("Replay-Key"), params.replayKey)
   }
 
+  func testChatOnlyFormatsPreserveRulesAndKeepRepliesAsText() async throws {
+    let rule = "  root ::= \"是\" | \"🚀\"\n"
+    let cases: [(ChatResponseFormat, JSONValue)] = [
+      (.grammar(rule), ["type": "grammar", "grammar": .string(rule)]),
+      (.python, ["type": "python"]),
+    ]
+    for (format, expected) in cases {
+      let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+      var params = basicParams
+      params.responseFormat = format
+      _ = try await makeClient(transport).chat.completions.create(params)
+      XCTAssertEqual(transport.requests.first?.json?["response_format"], expected)
+    }
+  }
+
   func testSendsEveryGivenFieldAndNothingElse() async throws {
     let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
     var params = ChatParams(
@@ -166,6 +181,30 @@ final class ClientTests: XCTestCase {
     XCTAssertEqual(body["seed"], 7)
     XCTAssertEqual(body["max_tokens"], 64)
     XCTAssertNil(body["stream"])
+  }
+
+  func testPreviousModelAndBothChatVideoSpellings() async throws {
+    let transport = MockTransport([{ jsonResponse(200, completionJSON) }])
+    let params = ChatParams(
+      model: "fake/fake-mini",
+      messages: [
+        .assistant("Earlier answer", model: "previous/foreign"),
+        .user([
+          .inputVideo(url: "https://youtu.be/A23456789_B", startOffset: "2s", endOffset: "6s", fps: 1.5, processing: "static"),
+          .videoURL("https://example.org/short.mp4"),
+        ]),
+      ])
+    _ = try await makeClient(transport).chat.completions.create(params)
+    let body = try XCTUnwrap(transport.requests.first?.json)
+    XCTAssertEqual(body["model"], "fake/fake-mini")
+    XCTAssertEqual(body["messages"], [
+      ["role": "assistant", "model": "previous/foreign", "content": "Earlier answer"],
+      ["role": "user", "content": [
+        ["type": "input_video", "video_url": ["url": "https://youtu.be/A23456789_B", "start_offset": "2s",
+          "end_offset": "6s", "fps": 1.5, "processing": "static"]],
+        ["type": "video_url", "video_url": ["url": "https://example.org/short.mp4"]],
+      ]],
+    ])
   }
 
   func testContentPartsAudioAndModalitiesWireShapes() async throws {
@@ -769,6 +808,9 @@ final class ClientTests: XCTestCase {
     XCTAssertNil(AIPayReceipt(json: [:]).serviceTier)
     let future = AIPayReceipt(json: ["service_tier":["requested":"priority", "served":"new-tier", "billed":"default", "basis":"reported"]])
     XCTAssertEqual(future.serviceTier?.served, "new-tier")
+    let flex = AIPayReceipt(json: ["service_tier":["requested":"flex", "served":"default", "billed":"flex", "basis":"reported"]])
+    XCTAssertEqual(flex.serviceTier?.served, "default")
+    XCTAssertEqual(flex.serviceTier?.billed, "flex")
   }
 
   func testTextPluginWireAndReceipt() throws {

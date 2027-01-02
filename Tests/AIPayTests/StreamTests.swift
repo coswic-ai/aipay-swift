@@ -316,6 +316,32 @@ final class StreamTests: XCTestCase {
     XCTAssertEqual(completion.aipay.costUUsd, "1234")
   }
 
+  func testReceiptOnlyReplayPreservesChargeWithoutChoices() async throws {
+    let details = """
+      ,"hold_id":"sample_hold","amount_max_uusd":"7","clamped":false,
+      "settlement_state":"settled","pricing_policy":"reference_markup_v1","pricing_semantics_version":3,
+      "breakdown":{"provider_cost_uusd":"3","platform_fee_uusd":"0","app_margin_uusd":"0"},
+      "reference_base_uusd":"3","aipay_markup_uusd":"0","model_charge_uusd":"3",
+      "app_service_fee_uusd":"0","usage_tax_uusd":"0","total_charged_uusd":"3"
+      """
+    for fields in ["", details] {
+      let body = """
+        {"id":"chatcmpl_sample","object":"chat.completion","model":"sample/model","choices":[],
+        "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3},
+        "aipay":{"usage_event_id":"sample","request_id":"sample_request","currency":"USD",
+        "cost_uusd":"3","replayed":true,"note":"Receipt only."\(fields)}}
+        """
+      let (stream, _) = try await stream { jsonResponse(200, body) }
+      let (events, error) = await collect(stream)
+      XCTAssertNil(error)
+      XCTAssertEqual(events.map(\.kind), ["replay"])
+      guard case .replay(let completion) = events.first else { return XCTFail() }
+      XCTAssertTrue(completion.choices.isEmpty)
+      XCTAssertEqual(completion.aipay.replayed, true)
+      XCTAssertEqual(completion.aipay.costUUsd, "3")
+    }
+  }
+
   func testErrorsBeforeTheStreamOpensAreThrownByStream() async throws {
     let transport = MockTransport([{ errorResponse(402, "insufficient_balance", details: #"{"shortfall_uusd":"5"}"#) }])
     let error = await thrownError { try await makeClient(transport).chat.completions.stream(basicParams) }

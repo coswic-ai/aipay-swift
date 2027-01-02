@@ -104,11 +104,15 @@ for try await event in stream {
   switch event {
   case .delta(let text, _): print(text, terminator: "")
   case .receipt(_, let aipay, let finishReason): print("\ncharged:", aipay.costUUsd ?? "", finishReason ?? "")
-  case .replay(let completion): print(completion.choices.first?.message.content ?? "")
+  case .replay(let completion):
+    print(completion.choices.first?.message.content ?? "")
+    print("previous charge:", completion.aipay.costUUsd ?? "", "µUSD")
   default: break  // reasoning, audio, toolCalls, refusal, logprobs, annotations
   }
 }
 ```
+
+When a settled stream request is retried with the same keys, the SDK can emit a single `replay` event. Its JSON response may contain only a receipt with `choices: []`. Show the original charge even when no text remains. A replay needs no further stream event.
 
 - The financial final state of a stream is its `receipt` event. A stream that ends, fails or is cancelled before it throws `StreamTruncatedError`: the outcome is unknown and the request may have been charged. Resend the same `ChatParams` with `idempotencyKey`/`replayKey` set from `error.requestKeys` to learn the result; never start over with new keys.
 - After the receipt the charge is booked; a disconnect then is harmless.
@@ -566,6 +570,19 @@ The offsets are absolute seconds from the beginning. Use timing fields because A
 
 Public replays shared as `youtube.com/live/` also work. For longer videos, lower `fps` (for example to 0.2 for one frame every five seconds) or split the request into clips. See `aipay.video_seconds_hint` on a receipt with an automatic limit. Read `videoSecondsHint` in the SDK. If the error reason is `video_unreadable`, the hold has been released. Check that the video plays without signing in and the start is within its duration before trying again.
 
+### Continue a Chat conversation with a video
+
+Look up the current model with `GET /v1/models`. Check `capabilities?.assistantModelMaxCharacters` before keeping the previous assistant model label. The label can name a model outside the catalog. It counts as input and only the outer `model` selects the route. Omit the label if unknown. For audio history use the transcript. Omit `reasoning.server_tool_call` from history.
+
+Check that `chatVideoPartTypes` contains `input_video` and that `aipay.https_input.modalities` includes `video`. Supply `previousModel`, `previousText`, `publicVideoUrl` and `question`. Append these two messages to the conversation.
+
+```swift
+let earlier = ChatMessage.assistant(previousText, model: previousModel)
+let next = ChatMessage.user([.text(question), .inputVideo(url: publicVideoUrl)])
+```
+
+Both Chat video spellings use `video_url.url` and share the same limits. Responses uses a string in `video_url`. On older catalogs, keep using the `video_url` Chat type.
+
 ### Ask about an inline video
 
 Use a chat model with video in aipay.capabilities.inputs and aipay.video_input in the live
@@ -631,6 +648,12 @@ include `created` (Unix seconds), `usage.prompt_tokens_details.cached_tokens`,
 and `usage.server_tool_use_details.web_search_requests`. Missing readings are unknown.
 Older responses and replays may omit them. Never add the details to totals again.
 Use `usage.created` on receipt events and `usage.cachedTokens`, `usage.cacheWriteTokens`, `usage.reasoningTokens` and `usage.webSearchRequests` on both paths.
+
+When the model reports details, Chat includes `audio_tokens` under both `prompt_tokens_details` and `completion_tokens_details` and `video_tokens` under the prompt. `cache_write_tokens_details.ttl_12h_tokens` and `ttl_30m_tokens` break down prompt writes by lifetime. `completion_tokens_details.image_tokens` counts the output tokens used for images. Only Chat replies that generate images can report a positive count. Completion details can also include `accepted_prediction_tokens` and `rejected_prediction_tokens`.
+
+In `usage.server_tool_use_details`, `tool_calls_requested` counts server calls the model requested and `tool_calls_executed` counts those that returned results. A native provider fetch is counted separately in `web_fetch_requests`. Searches can overlap with executed calls. The provider can report more `reasoning_tokens` than `completion_tokens`. Avoid deriving a visible text count by subtraction. Check the receipt for the amount charged. Batch items report the base cache and reasoning details only.
+
+With Swift 0.49.0+, read `usage.inputAudioTokens`, `usage.inputVideoTokens`, `usage.outputAudioTokens`, `usage.outputImageTokens`, `usage.cacheWrite12hTokens`, `usage.cacheWrite30mTokens`, `usage.acceptedPredictionTokens`, `usage.rejectedPredictionTokens`, `usage.webFetchRequests`, `usage.toolCallsRequested` and `usage.toolCallsExecuted`. A missing count is `nil`.
 
 ### Choose a search engine (0.7.0)
 
@@ -1797,6 +1820,10 @@ If the receipt has `audioInputItemized` set to false, show the combined charge. 
 
 To draw from a reference, check the same model’s `aipay.chat_image_output` and `aipay.https_input.modalities`. A public image URL needs `image`. For a PDF, check `aipay.pdf_input.engines` and send a `file` part. A PDF link also needs `file` and the selected engine in `aipay.https_input.pdf_engines`. Include both attachments only when `aipay.mixed_image_input` is true. Otherwise send just one.
 
+When `aipay.pdf_input.engines` includes `native`, set `plugins` to `[{"id":"file-parser","pdf":{"engine":"native"}}]` to let the model see the page layout and graphics. Check `aipay.pdf_input.default_engine` before omitting the plugin. Native reading uses input tokens. For selectable text, a listed `cloudflare-ai` converter can lower the reservation.
+
+On a `422 budget_exceeded` with `details.which` set to `per_request`, read `details.required_uusd` and `details.limit_uusd` when present. For example, `580000` and `500000` mean the request needs up to US$0.58 against a US$0.50 limit. Split a large document or send fewer pages. Only shorten the reply if `details.max_affordable_output_tokens` is positive. Set `max_tokens` in Chat or Messages, or `max_output_tokens` in Responses. Ask the payer before raising a limit or making another paid request.
+
 Use these fields in the Chat call below. This paid example uses a PDF with selectable text. Choose a row that lists `cloudflare-ai`, replace `MODEL_ID` and both example URLs, and get consent for the cost before sending to `POST /v1/chat/completions`. Only send public links you have permission to share. For a private document use a `data:application/pdf;base64,` value in `file_data` with its encoded bytes. For a scan, select `mistral-ocr` only if listed and approved for the additional page fee.
 
 ```json
@@ -1896,6 +1923,18 @@ func extract(_ client: AIPayClient, model: String) async throws -> ResponsesResp
   p.scaledownEntities = ["number": "Invoice number"]
   return try await client.responses.create(p)
 }
+```
+
+## Request a grammar or Python source in Chat
+
+Choose an available Chat route that accepts `response_format`. The catalog does not certify grammar or Python output. Providers may ignore or reject either option. Both formats support streaming. Keep them out of batches, Messages and Responses. A grammar must contain non-whitespace text. The JSON for `response_format` can occupy up to 100,000 UTF-8 bytes. The provider receives the rule unchanged. Validate the returned text. A delivered reply is billable even if the format differs. Never execute generated code automatically.
+
+Check publication and installation of 0.50.0+. Use `.python` to request Python source. Include both new cases in exhaustive switches.
+
+```swift
+var params = ChatParams(model: model, messages: [.user("Is 7 prime? Reply yes or no.")])
+params.responseFormat = .grammar("root ::= \"yes\" | \"no\"")
+let answer = try await client.chat.completions.create(params)
 ```
 
 On `POST /v1/videos`, a prompt alone needs `image_required=false`. Read `aipay.video.default_duration` before you submit. It is the shortest listed duration of at least four seconds, or the longest if all are shorter. The aspect ratio defaults to `16:9` when available, then the first listed ratio. Explicit settings take priority. AI Pay prefers `aipay.video.default_resolution` and then `default_generate_audio` when compatible. Among remaining options it reserves the lowest output cost, preferring silence on ties. Keep the original body and idempotency key. The selected `duration` is in seconds. The finished file's `duration_ms` is in milliseconds.
